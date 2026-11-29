@@ -690,6 +690,10 @@
     btn.type = 'button';
     btn.textContent = '💬 Comment';
     btn.setAttribute('aria-label', 'Comment on the selected text');
+    // Keep the selection alive through the press: the default mousedown would
+    // collapse it, so the click never reached startSelectionComment and the
+    // composer was never armed (trajectory.js's toolbar already does this).
+    btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
     btn.addEventListener('click', function () {
       startSelectionComment(start, end, quote);
     });
@@ -698,6 +702,21 @@
     var r = range.getBoundingClientRect();
     selToolbar.style.top = (window.scrollY + r.top - 42) + 'px';
     selToolbar.style.left = (window.scrollX + r.left) + 'px';
+  }
+
+  // toolbarOwnsTarget reports whether an event landed on the floating selection
+  // toolbar itself. Pure, so the node tests cover the dismissal rule.
+  function toolbarOwnsTarget(target, className) {
+    return !!(target && target.closest && target.closest('.' + className));
+  }
+
+  // onDocumentMouseDown dismisses the toolbar on any press that is not its own
+  // button: clicking into empty page space collapses the selection without a
+  // mouseup over prose, which onSelection never sees, so the bar lingered.
+  function onDocumentMouseDown(e) {
+    if (!selToolbar) return;
+    if (toolbarOwnsTarget(e.target, 'md-sel-toolbar')) return;
+    clearSelToolbar();
   }
 
   // startSelectionComment wires the captured text_selection anchor into the
@@ -790,6 +809,8 @@
       hydrateViewer(e.target.querySelector('.md-viewer'));
     });
     document.addEventListener('mouseup', onSelection);
+    document.addEventListener('mousedown', onDocumentMouseDown);
+    document.addEventListener('selectionchange', onSelection);
     document.addEventListener('keyup', function (e) {
       if (e.shiftKey || e.key === 'Shift') onSelection();
     });
@@ -811,10 +832,20 @@
   // Pure helpers exported for the node unit tests (jstests/markdown_test.js),
   // mirroring app.js's export guard: requiring the file under node never
   // reaches a real DOM.
+  // Exported for the node unit tests (jstests/markdown_test.js and
+  // jstests/selection_toolbar_test.js), mirroring app.js's export guard:
+  // requiring the file under node never reaches a real DOM. The selection
+  // handlers are exported so the tests can drive them against a fake DOM.
+  function hasSelToolbar() { return !!selToolbar; }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       artifactIDFromPath: artifactIDFromPath,
-      sourceURLFor: sourceURLFor
+      sourceURLFor: sourceURLFor,
+      toolbarOwnsTarget: toolbarOwnsTarget,
+      onSelection: onSelection,
+      onDocumentMouseDown: onDocumentMouseDown,
+      hasSelToolbar: hasSelToolbar
     };
   }
 })();
