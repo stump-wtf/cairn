@@ -4,7 +4,7 @@ date: 2026-11-01
 decision-makers: [joestump]
 ---
 
-# ADR-0035: Automated Git Writes Authenticate Through A Credential Helper
+# ADR-0036: Automated Git Writes Authenticate Through A Credential Helper
 
 ## Context and Problem Statement
 

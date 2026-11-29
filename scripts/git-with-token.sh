@@ -18,7 +18,7 @@
 # invocation (never written to .git/config), GIT_TERMINAL_PROMPT=0 so asking is
 # impossible, and Basic auth, whose username Gitea ignores when the password is
 # a PAT. Three things follow from that choice, and they are the reason it is
-# better than the header it replaces (ADR-0035):
+# better than the header it replaces (ADR-0036):
 #
 #   * A helper speaks only when the server asks. An anonymously readable repo
 #     still clones anonymously even with a dead token, so a bad token fails at

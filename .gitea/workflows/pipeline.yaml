@@ -823,7 +823,7 @@ jobs:
   #
   # Every git call this job makes against the tap goes through
   # scripts/git-with-token.sh, which authenticates through git's credential
-  # path and names the secret it used (ADR-0035). v0.7.0's bump died in the
+  # path and names the secret it used (ADR-0036). v0.7.0's bump died in the
   # step below with git's "could not read Username for
   # 'https://gitea.stump.rocks': No such device or address": the push carried
   # TAP_PUSH_TOKEN in http.extraheader, the server refused that header, and an
