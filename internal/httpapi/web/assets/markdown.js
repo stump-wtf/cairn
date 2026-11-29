@@ -829,9 +829,6 @@
     init();
   }
 
-  // Pure helpers exported for the node unit tests (jstests/markdown_test.js),
-  // mirroring app.js's export guard: requiring the file under node never
-  // reaches a real DOM.
   // Exported for the node unit tests (jstests/markdown_test.js and
   // jstests/selection_toolbar_test.js), mirroring app.js's export guard:
   // requiring the file under node never reaches a real DOM. The selection

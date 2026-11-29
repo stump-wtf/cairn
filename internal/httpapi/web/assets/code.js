@@ -499,8 +499,6 @@
     init();
   }
 
-  // Pure helpers exported for the node unit tests
-  // (jstests/selection_toolbar_test.js), mirroring markdown.js's export guard.
   // Exported for the node unit tests (jstests/selection_toolbar_test.js),
   // mirroring markdown.js's export guard: requiring the file under node never
   // reaches a real DOM. The selection handlers are exported so the tests can
