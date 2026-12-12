@@ -99,6 +99,21 @@ func runRead(cmd *cobra.Command, streams IOStreams, flags *globalFlags, configPa
 		return printMemberList(streams, art)
 	}
 
+	// A trajectory stores no body bytes: its content lives in the spans table,
+	// so GET /v1/artifacts/{id}/body would 400. The run endpoint is the read
+	// (SPEC-0004 "Trajectory Share").
+	if art.ShareType == "trajectory" {
+		run, err := client.GetRun(cmd.Context(), publicID)
+		if err != nil {
+			return err
+		}
+		if flags.jsonOut {
+			return writeJSON(streams.Out, runReadEnvelope{Run: run, Artifact: art})
+		}
+		printRunTimeline(streams, art, run)
+		return nil
+	}
+
 	body, meta, err := openBodyOrMember(cmd, client, publicID, memberPath)
 	if err != nil {
 		return err
@@ -193,4 +208,85 @@ func readLabel(art *cliclient.ArtifactRead) string {
 		return art.Title
 	}
 	return art.ID
+}
+
+// runReadEnvelope is `cairn read <run> --json`'s single stdout object: the run
+// endpoint's whole response, with the artifact metadata a plain read also
+// carries. It is one valid JSON object with no prefix cut, because a run is
+// structured JSON and a truncated prefix of it is not parseable (SPEC-0008
+// "Output Formats and --json Mode").
+type runReadEnvelope struct {
+	*cliclient.Run
+	// Artifact carries what GET /v1/artifacts/{id} returned for the same id:
+	// the tags, the comment and reaction counts, and the access policy. It is
+	// nested rather than merged because the two shapes share field names.
+	Artifact *cliclient.ArtifactRead `json:"artifact,omitempty"`
+}
+
+// printRunTimeline renders a run's header line and its seq-ordered span tree.
+// Every figure is the server's; the CLI reorders nothing and sums nothing.
+func printRunTimeline(streams IOStreams, art *cliclient.ArtifactRead, run *cliclient.Run) {
+	label := readLabel(art)
+	fmt.Fprintf(streams.Out, "%s · %s · %d spans · %d tool calls · %d tokens · wall %s · ⧗ expires %s\n",
+		label, run.Status, run.Stats.SpanCount, run.Stats.ToolCallCount, run.Stats.TokenCount,
+		formatDurationMS(run.Stats.WallTimeMS), formatTTL(run.ExpiresAt))
+	if cats := runCategoryLine(run.Stats.TimeByCategoryMS); cats != "" {
+		fmt.Fprintf(streams.Out, "  %s\n", cats)
+	}
+	for _, sp := range run.Spans {
+		printSpanRow(streams, sp, 0, art.ID)
+	}
+	fmt.Fprintln(streams.Out, run.URL)
+	if run.MCP != "" {
+		fmt.Fprintln(streams.Out, run.MCP)
+	}
+}
+
+// printSpanRow renders one span and then its children, indented by depth. A span
+// whose output spilled prints the URL that fetches it, because the bytes are not
+// in the response.
+func printSpanRow(streams IOStreams, sp cliclient.RunSpan, depth int, runID string) {
+	indent := strings.Repeat("  ", depth+1)
+	row := fmt.Sprintf("%s%-12s", indent, sp.Category)
+	if sp.Name != "" {
+		row += sp.Name
+	}
+	if sp.Tool != "" {
+		row += " [" + sp.Tool + "]"
+	}
+	row += fmt.Sprintf("  +%s %s", formatDurationMS(int64(sp.StartOffsetMS)), formatDurationMS(int64(sp.DurationMS)))
+	if sp.TokenCount > 0 {
+		row += fmt.Sprintf("  %d tokens", sp.TokenCount)
+	}
+	if sp.TTFTMS != nil {
+		row += fmt.Sprintf("  ttft %s", formatDurationMS(int64(*sp.TTFTMS)))
+	}
+	fmt.Fprintln(streams.Out, row)
+
+	if preview := spanOutputPreview(sp.Output); preview != "" {
+		for _, line := range strings.Split(preview, "\n") {
+			fmt.Fprintf(streams.Out, "%s  | %s\n", indent, line)
+		}
+	}
+	if sp.OutputRef != nil {
+		fmt.Fprintf(streams.Out, "%s  | %s (%s)\n", indent,
+			"/v1/runs/"+runID+"/spans/"+sp.SpanID+"/output", formatSize(sp.OutputRef.Size))
+	}
+	for _, child := range sp.Children {
+		printSpanRow(streams, child, depth+1, runID)
+	}
+}
+
+// spanOutputPreview is the first two lines of a span's inline output, which is
+// enough to tell what a turn did without printing a megabyte per span.
+func spanOutputPreview(output string) string {
+	trimmed := strings.TrimRight(output, "\n")
+	if trimmed == "" {
+		return ""
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) > 2 {
+		lines = append(lines[:2], "…")
+	}
+	return strings.Join(lines, "\n")
 }
