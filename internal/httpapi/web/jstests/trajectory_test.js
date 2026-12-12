@@ -129,4 +129,30 @@ assert.strictEqual(
   assert.ok(isFinite(tj.centreTimeForScrollLeft(a[2], 0, a[0], a[1])), 'centreTime finite for ' + JSON.stringify(a));
 });
 
+// 14. fmtTokens is the client-side twin of formatTokens in
+//     trajectory_view.go: compact under 1k, one decimal + "k" above.
+assert.strictEqual(tj.fmtTokens(0), '0', 'zero tokens render as 0');
+assert.strictEqual(tj.fmtTokens(900), '900', 'sub-kilobucket token counts render plain');
+assert.strictEqual(tj.fmtTokens(48100), '48.1k', 'kilobucket token counts render with one decimal');
+assert.strictEqual(tj.fmtTokens(undefined), '0', 'a missing figure renders as 0');
+
+// 15. usageMeta appends the per-turn usage suffix the stream rows carry,
+//     mirroring streamRowFor: tokens when reported, ttft when reported, and
+//     neither when the span reported nothing.
+assert.strictEqual(
+  tj.usageMeta(1200, 340, '· 2.9s'),
+  '· 2.9s · 1.2k tok · ttft 340ms',
+  'a span reporting both usage figures carries both'
+);
+assert.strictEqual(
+  tj.usageMeta(0, null, '· 2.9s'),
+  '· 2.9s',
+  'a span reporting nothing carries the bare base'
+);
+assert.strictEqual(
+  tj.usageMeta(0, 0, '· 1.0s'),
+  '· 1.0s · ttft 0ms',
+  'a measured ttft of 0 is a measurement, not an absence'
+);
+
 console.log('trajectory_js_test: ok');

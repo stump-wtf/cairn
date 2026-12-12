@@ -217,7 +217,7 @@ trajectory.js from data-left/data-width. */}}
 {{/* One activity-stream turn, recursive for a sub-agent's children. Reason /
 tool / sub-agent rows are native <details> so collapse works with no JS and is
 keyboard-operable; the summary is the clickable header. */}}
-{{define "stream-row"}}<div class="turn turn-{{.Role}}" data-turnrow="{{.SpanID}}" data-dur-ms="{{.DurMS}}" data-trajrow>
+{{define "stream-row"}}<div class="turn turn-{{.Role}}" data-turnrow="{{.SpanID}}" data-dur-ms="{{.DurMS}}" data-tokens="{{.TokenCount}}"{{if .TTFTMS}} data-ttft-ms="{{.TTFTMS}}"{{end}} data-trajrow>
   <div class="turn-rail"><span class="marker marker-{{.Role}}" data-cat="{{.Category}}" aria-hidden="true"></span></div>
   <div class="turn-body">
     <details class="turn-collapse"{{if .OpenByDefault}} open{{end}} data-trajhead>

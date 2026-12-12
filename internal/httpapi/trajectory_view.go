@@ -180,13 +180,16 @@ type streamRow struct {
 	Category string
 	Tool     string
 	Name     string
-	Meta     string // "· 2.9s", "· 2 tools · 10.6s"
+	Meta     string // "· 2.9s", "· 2 tools · 10.6s", "· 2.9s · 1.2k tok · ttft 340ms"
 	// DurMS is the span's own duration, rendered as data-dur-ms so
 	// trajectory.js can recompute a sub-agent's "N tools · Xs" Meta line when a
 	// live child streams in under it, without re-parsing the rendered Meta text
-	// (#38 review note 2).
-	DurMS int
-	Body  string // inline output / reasoning prose (escaped by the template)
+	// (#38 review note 2). TokenCount/TTFTMS ride along as data attributes for
+	// the same recompute.
+	DurMS      int
+	TokenCount int64
+	TTFTMS     *int
+	Body       string // inline output / reasoning prose (escaped by the template)
 	// Args is the span's structured arguments, pretty-printed for display and
 	// empty when the span carried none (or carried only an empty object).
 	// SPEC-0004 REQ "Activity Stream" requires the stream to show a span's args
@@ -455,17 +458,39 @@ func (s *Server) buildTrajectoryView(ctx context.Context, a *artifact.Artifact, 
 
 	// RUN STATS 2×2 tiles (all derived). Tokens render "—" when the client
 	// didn't report them, not a fabricated zero that reads as "no tokens used".
+	// When the header reported nothing but the turns did, the tile falls back
+	// to the per-span sum rather than claiming nothing was reported; when both
+	// are present and disagree, the title says how much the turns account for
+	// (SPEC-0004 "Derived Run Statistics": the span-token sum appears on every
+	// surface that renders the stats).
 	tokenVal := formatTokens(run.Stats.TokenCount)
 	var tokenTitle string
-	if run.Stats.TokenCount == 0 {
+	switch {
+	case run.Stats.TokenCount == 0 && run.Stats.SpanTokenCount > 0:
+		tokenVal = formatTokens(run.Stats.SpanTokenCount)
+		tokenTitle = "sum of per-turn usage; the run header reported no total"
+	case run.Stats.TokenCount == 0:
 		tokenVal = "—"
 		tokenTitle = "not reported by this client"
+	case run.Stats.SpanTokenCount > 0 && run.Stats.SpanTokenCount != run.Stats.TokenCount:
+		tokenTitle = "run total; the turns account for " + formatTokens(run.Stats.SpanTokenCount)
 	}
 	vm.Stats = []statTile{
 		{Value: formatSecondsBare(wall), Unit: "s", Label: "wall time"},
 		{Value: itoa(run.Stats.SpanCount), Label: "spans"},
 		{Value: itoa(run.Stats.ToolCallCount), Label: "tool calls"},
 		{Value: tokenVal, Label: "tokens", Title: tokenTitle},
+	}
+	// The generation-timing tile appears only once some span reported a
+	// time-to-first-token: an average over an empty set reads as a fabricated
+	// zero, and the tokens tile already says "—" when nothing was reported.
+	if run.Stats.AvgTTFTMS > 0 {
+		vm.Stats = append(vm.Stats, statTile{
+			Value: strconv.FormatInt(run.Stats.AvgTTFTMS, 10),
+			Unit:  "ms",
+			Label: "avg first token",
+			Title: "mean time-to-first-token across the spans that reported one",
+		})
 	}
 
 	// TIME BY CATEGORY stacked bar + waterfall legend, both over the categories
@@ -690,20 +715,33 @@ func promptLabel(prompt string) string {
 // trajectory_toolcall, a bare reasoning turn on trajectory_turn — matching the
 // SPEC-0006 capability matrix.
 func (s *Server) streamRowFor(publicID string, sp *trajectory.Span, tallies map[string][]reactionPill) streamRow {
+	// The usage suffix: per-turn tokens and time-to-first-token, appended to
+	// whatever base the row's role gives it, so a reader sees where the tokens
+	// went and how fast generation started on every turn (SPEC-0004 "Per-Span
+	// Usage and Generation Timing").
+	usage := ""
+	if sp.TokenCount > 0 {
+		usage += " · " + formatTokens(sp.TokenCount) + " tok"
+	}
+	if sp.TTFTMS != nil {
+		usage += " · ttft " + strconv.Itoa(*sp.TTFTMS) + "ms"
+	}
 	row := streamRow{
-		SpanID:   sp.SpanID,
-		Category: string(sp.Category),
-		Tool:     sp.Tool,
-		Name:     sp.Name,
-		Meta:     "· " + formatSeconds(int64(sp.DurationMS)),
-		DurMS:    sp.DurationMS,
-		Body:     sp.Inline,
+		SpanID:     sp.SpanID,
+		Category:   string(sp.Category),
+		Tool:       sp.Tool,
+		Name:       sp.Name,
+		Meta:       "· " + formatSeconds(int64(sp.DurationMS)) + usage,
+		DurMS:      sp.DurationMS,
+		TokenCount: sp.TokenCount,
+		TTFTMS:     sp.TTFTMS,
+		Body:       sp.Inline,
 	}
 	switch {
 	case sp.Tool == "sub-agent":
 		row.Role = "sub-agent"
 		row.OpenByDefault = true
-		row.Meta = "· " + itoa(len(sp.Children)) + " tools · " + formatSeconds(int64(sp.DurationMS))
+		row.Meta = "· " + itoa(len(sp.Children)) + " tools · " + formatSeconds(int64(sp.DurationMS)) + usage
 	case sp.Tool != "":
 		row.Role = "tool"
 		// Exec + write cards read best open; reads collapse (design t7a).

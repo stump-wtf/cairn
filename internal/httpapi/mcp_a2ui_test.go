@@ -303,3 +303,49 @@ func TestA2UIBundleViewDerivedFields(t *testing.T) {
 		t.Fatalf("member-1-meta = %q, engagement must be omitted when zero", m1)
 	}
 }
+
+// TestA2UIRunViewPerSpanUsage pins the A2UI half of SPEC-0004 "Per-Span Usage
+// and Generation Timing": the flame-graph rows carry each turn's tokens and
+// time-to-first-token (a measured 0 included, an unreported one absent), and
+// the stats row gains the mean TTFT and the span-token sum when they say
+// something the tokens caption does not.
+func TestA2UIRunViewPerSpanUsage(t *testing.T) {
+	a2uiNoANSI(t)
+	ttft0, ttft120 := 0, 120
+	resp := runResponse{
+		ID: "r1", Title: "usage", Status: "closed", TokenCount: 9000,
+		Stats: statsView{WallTimeMS: 3000, SpanCount: 3, TokenCount: 9000,
+			SpanTokenCount: 4000, AvgTTFTMS: 60,
+			TimeByCategoryMS: map[string]int64{"reason": 1000, "exec": 2000}},
+		Spans: []spanView{
+			{SpanID: "s1", Category: "reason", Name: "plan", StartOffsetMS: 0, DurationMS: 1000, TokenCount: 1000, TTFTMS: &ttft120},
+			{SpanID: "s2", Category: "exec", Tool: "bash", Name: "run", StartOffsetMS: 1000, DurationMS: 1500, TokenCount: 3000, TTFTMS: &ttft0},
+			{SpanID: "s3", Category: "exec", Tool: "bash", Name: "quiet", StartOffsetMS: 2500, DurationMS: 500},
+		},
+	}
+	var texts []string
+	for _, c := range a2uiRunView(resp, 40).UpdateComponents.Components {
+		if s, ok := c["text"].(string); ok {
+			texts = append(texts, a2uiStripANSI(s))
+		}
+	}
+	all := strings.Join(texts, "\n")
+	for _, want := range []string{"avg ttft 60ms", "4000 span tokens", "· 1000 tok · ttft 120ms", "· 3000 tok · ttft 0ms"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("A2UI run view missing %q in:\n%s", want, all)
+		}
+	}
+	for _, line := range texts {
+		if strings.Contains(line, "quiet") && (strings.Contains(line, "tok") || strings.Contains(line, "ttft")) {
+			t.Errorf("unmetered span row should carry no usage suffix, got %q", line)
+		}
+	}
+
+	// A span-token sum equal to the run total adds nothing; it stays out.
+	resp.Stats.SpanTokenCount = 9000
+	for _, c := range a2uiRunView(resp, 40).UpdateComponents.Components {
+		if c["id"] == "stats-span-tokens" {
+			t.Error("span-token caption should be omitted when it equals the run total")
+		}
+	}
+}

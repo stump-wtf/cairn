@@ -1181,10 +1181,12 @@
   //   3. the RUN panel's live-derivable stats: wall time, span/tool-call
   //      counts, the sub-agent count in the legend, and the time-by-category
   //      bar (#38 review note 2).
-  // The one figure NOT kept live is the tokens tile: the SSE span payload
-  // (streamSpanView, internal/httpapi/stream.go) carries no per-span token
-  // count, so there is nothing to accumulate from — it reflects the value as
-  // of page load/reconnect and is intentionally left alone rather than faked.
+  // The one figure NOT kept live is the tokens tile: it shows the run header's
+  // agent-reported total, which is not part of the span events. The per-span
+  // token_count DOES ride the SSE payload (streamSpanView, internal/httpapi/
+  // stream.go) and lands in each appended row's meta line; the tile itself
+  // reflects the value as of page load/reconnect and is intentionally left
+  // alone rather than faked.
   function wireLive(root, canWrite, commentsHandle) {
     var wf = root.querySelector('.waterfall');
     if (!wf || wf.dataset.live !== '1' || typeof EventSource === 'undefined') return;
@@ -1266,7 +1268,7 @@
         case 'wall time': text = secs(wall); break;
         case 'spans': text = String(spanCount); break;
         case 'tool calls': text = String(toolCalls); break;
-        default: return; // 'tokens': not derivable client-side, see wireLive doc above.
+        default: return; // 'tokens' (run-header figure, not in span events) and 'avg first token' (an average over the whole span set): see wireLive doc above.
       }
       if (unitEl && val.firstChild) val.firstChild.textContent = text;
       else val.textContent = text;
@@ -1326,6 +1328,8 @@
     turn.className = 'turn turn-' + role;
     turn.dataset.turnrow = span.span_id;
     turn.dataset.durMs = String(span.duration_ms || 0);
+    turn.dataset.tokens = String(span.token_count || 0);
+    if (span.ttft_ms !== null && span.ttft_ms !== undefined) turn.dataset.ttftMs = String(span.ttft_ms);
     turn.dataset.parentSpanId = span.parent_span_id || '';
     turn.dataset.trajrow = '';
 
@@ -1364,7 +1368,7 @@
     var nameEl = document.createElement('span'); nameEl.className = 'turn-name'; nameEl.textContent = span.name || span.span_id;
     summary.appendChild(nameEl);
     var metaEl = document.createElement('span'); metaEl.className = 'turn-meta';
-    metaEl.textContent = '· ' + secs(span.duration_ms) + 's';
+    metaEl.textContent = usageMeta(span.token_count || 0, span.ttft_ms, '· ' + secs(span.duration_ms) + 's');
     summary.appendChild(metaEl);
     details.appendChild(summary);
 
@@ -1415,7 +1419,7 @@
       stream.querySelectorAll('.turn[data-parent-span-id="' + cssEsc(span.span_id) + '"]').forEach(function (orphan) {
         childrenBox.appendChild(orphan);
       });
-      metaEl.textContent = '· ' + childrenBox.querySelectorAll(':scope > .turn').length + ' tools · ' + secs(span.duration_ms) + 's';
+      metaEl.textContent = usageMeta(span.token_count || 0, span.ttft_ms, '· ' + childrenBox.querySelectorAll(':scope > .turn').length + ' tools · ' + secs(span.duration_ms) + 's');
     }
     // Nothing to reveal at all — same empty state the server renders, so a
     // live-appended thin span and a reloaded one read identically.
@@ -1468,13 +1472,16 @@
 
     // A sub-agent parent's meta line ("· N tools · Xs") is only knowable once
     // its children have streamed in — recompute it now that this one landed,
-    // from the parent's own data-dur-ms (set by the server template and by
-    // this function alike) rather than re-parsing rendered text.
+    // from the parent's own data-dur-ms / data-tokens / data-ttft-ms (set by
+    // the server template and by this function alike) rather than re-parsing
+    // rendered text.
     if (parent && container && parent.classList.contains('turn-sub-agent')) {
       var pMeta = parent.querySelector('.turn-summary .turn-meta');
       if (pMeta) {
         var count = container.querySelectorAll(':scope > .turn').length;
-        pMeta.textContent = '· ' + count + ' tools · ' + secs(num(parent.dataset.durMs)) + 's';
+        var pTtftRaw = parent.dataset.ttftMs;
+        var pTtft = (pTtftRaw === undefined || pTtftRaw === '') ? null : Number(pTtftRaw);
+        pMeta.textContent = usageMeta(num(parent.dataset.tokens), pTtft, '· ' + count + ' tools · ' + secs(num(parent.dataset.durMs)) + 's');
       }
     }
   }
@@ -1593,6 +1600,30 @@
   else init();
 })();
 
+// ---- Usage formatting (exported for the node unit test) ---------------------
+// The client-side twins of formatTokens and the usage suffix in
+// trajectory_view.go, lifted out of the IIFE beside the other pure helpers so
+// trajectory_js_test.js can exercise them. The in-page code calls the same
+// functions (function declarations hoist above the IIFE), so the test pins the
+// exact behaviour the viewer runs.
+
+// Compact token figures (48100 → "48.1k", 900 → "900").
+function fmtTokens(n) {
+  n = n || 0;
+  if (n < 1000) return String(n);
+  return (Math.round(n / 100) / 10).toFixed(1) + 'k';
+}
+
+// The usage suffix every stream row's meta line carries: per-turn tokens and
+// time-to-first-token, mirroring streamRowFor in trajectory_view.go. ttftMs
+// is null when the span reported no time-to-first-token.
+function usageMeta(tokens, ttftMs, base) {
+  var m = base;
+  if (tokens > 0) m += ' · ' + fmtTokens(tokens) + ' tok';
+  if (ttftMs !== null && ttftMs !== undefined) m += ' · ttft ' + ttftMs + 'ms';
+  return m;
+}
+
 // ---- Pure anchor math (exported for the node unit test) --------------------
 // These are the DOM-free core of the scrubber's row↔time map, lifted out of
 // the IIFE so trajectory_js_test.js can exercise them over synthetic row
@@ -1667,5 +1698,7 @@ if (typeof module !== 'undefined' && module.exports) {
     viewportGeom: viewportGeom,
     timeToScrollLeft: timeToScrollLeft,
     centreTimeForScrollLeft: centreTimeForScrollLeft,
+    fmtTokens: fmtTokens,
+    usageMeta: usageMeta,
   };
 }

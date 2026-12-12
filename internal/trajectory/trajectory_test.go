@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stump-wtf/cairn/internal/errs"
 	"github.com/stump-wtf/cairn/internal/sharetype"
 )
 
@@ -280,11 +281,12 @@ func TestBuildTreeNestsAndOrders(t *testing.T) {
 }
 
 func TestComputeStats(t *testing.T) {
+	ttft120, ttft0 := 120, 0
 	flat := []*Span{
-		{Category: CategoryReason, DurationMS: 2223},
-		{Category: CategoryExec, Tool: "bash", DurationMS: 2907},
-		{Category: CategoryNet, Tool: "sub-agent", DurationMS: 10602},
-		{Category: CategoryReason, DurationMS: 2736},
+		{Category: CategoryReason, DurationMS: 2223, TokenCount: 1000, TTFTMS: &ttft120},
+		{Category: CategoryExec, Tool: "bash", DurationMS: 2907, TokenCount: 2000},
+		{Category: CategoryNet, Tool: "sub-agent", DurationMS: 10602, TokenCount: 5000, TTFTMS: &ttft0},
+		{Category: CategoryReason, DurationMS: 2736, TokenCount: 2000},
 	}
 	st := computeStats(flat, 48100, 34200)
 	if st.SpanCount != 4 {
@@ -302,7 +304,58 @@ func TestComputeStats(t *testing.T) {
 	if st.TimeByCategoryMS[CategoryNet] != 10602 {
 		t.Errorf("net ms = %d, want 10602", st.TimeByCategoryMS[CategoryNet])
 	}
+	// Per-span usage: the sum over every span's token_count, and the mean
+	// time-to-first-token over only the spans that reported one (0 counts as
+	// a measurement, nil does not).
+	if st.SpanTokenCount != 10000 {
+		t.Errorf("span token count = %d, want 10000", st.SpanTokenCount)
+	}
+	if st.AvgTTFTMS != 60 {
+		t.Errorf("avg ttft = %d, want 60 ((120+0)/2)", st.AvgTTFTMS)
+	}
 }
+
+// TestComputeStatsNoUsageReported pins the empty-set behavior: no span carried
+// usage, so the span-token sum is 0 and the average TTFT stays 0 rather than
+// dividing by zero or fabricating a figure.
+func TestComputeStatsNoUsageReported(t *testing.T) {
+	flat := []*Span{
+		{Category: CategoryReason, DurationMS: 100},
+		{Category: CategoryExec, Tool: "bash", DurationMS: 200},
+	}
+	st := computeStats(flat, 0, 300)
+	if st.SpanTokenCount != 0 || st.AvgTTFTMS != 0 {
+		t.Errorf("span tokens/avg ttft = %d/%d, want 0/0", st.SpanTokenCount, st.AvgTTFTMS)
+	}
+}
+
+// TestPrepareSpansUsageValidation rejects negative per-span usage figures the
+// same way it rejects negative timings, and accepts 0 and nil-as-unreported.
+func TestPrepareSpansUsageValidation(t *testing.T) {
+	ttft0 := 0
+	prepared, err := prepareSpans(map[string]int{}, map[string]int{}, map[string]bool{}, []SpanInput{
+		{SpanID: "s1", Category: CategoryReason, TokenCount: 500, TTFTMS: &ttft0},
+	})
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if prepared[0].in.TokenCount != 500 || prepared[0].in.TTFTMS == nil || *prepared[0].in.TTFTMS != 0 {
+		t.Fatalf("prepared span usage = %+v, want token_count 500 and ttft 0 carried through", prepared[0].in)
+	}
+
+	err = prepareFresh(
+		SpanInput{SpanID: "s1", Category: CategoryReason, TokenCount: -1, TTFTMS: intPtrForTest(-5)},
+	)
+	vs := assertViolations(t, err,
+		wantViolation{"spans[0].token_count", errs.ReasonNotPositive},
+		wantViolation{"spans[0].ttft_ms", errs.ReasonNotPositive},
+	)
+	if vs[0].Value == nil || *vs[0].Value != "-1" || vs[1].Value == nil || *vs[1].Value != "-5" {
+		t.Fatalf("usage violations = %+v, want -1 and -5 echoed", vs)
+	}
+}
+
+func intPtrForTest(v int) *int { return &v }
 
 func TestMaxSpanEndMS(t *testing.T) {
 	flat := []*Span{

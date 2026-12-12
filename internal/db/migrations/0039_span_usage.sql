@@ -1,0 +1,24 @@
+-- Per-span token usage and generation timing (SPEC-0004 "Per-Span Usage and
+-- Generation Timing").
+--
+-- A run header carries ONE agent-reported token_count for the whole run, and a
+-- span carries wall-clock timing only, so a reader could see how long a run
+-- took and how many tool calls it made but never WHERE the tokens went or how
+-- fast the model started generating on any turn. These two columns put both on
+-- the span row itself:
+--
+--   token_count — the tokens THIS turn consumed (prompt + completion as the
+--     harness reports usage), summing to the run's reported total when the
+--     client reports per-turn usage consistently. NOT NULL DEFAULT 0: an
+--     absent figure is indistinguishable from a reported zero here, and the
+--     stats derive their own "did anyone report" signal from the sum.
+--   ttft_ms — milliseconds from the span's start to its FIRST generated token
+--     (time-to-first-token), the generation-timing figure that separates
+--     "the model was slow to start" from "the model generated a lot". NULL
+--     means the client did not report it; 0 is a real measurement.
+--
+-- Both are agent-reported like every other span figure: the service stores
+-- them as written, and the derived stats sum/average them over the same span
+-- rows the waterfall draws (SPEC-0004 "Derived Run Statistics").
+ALTER TABLE spans ADD COLUMN token_count BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE spans ADD COLUMN ttft_ms INT;

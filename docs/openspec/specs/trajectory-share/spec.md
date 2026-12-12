@@ -177,6 +177,40 @@ recorded as 1 ms, and that is the *measured minimum*, not a placeholder conventi
 - **WHEN** an ingested span declares `start_offset_ms: -100`
 - **THEN** the server MUST reject the ingest with `validation_failed`
 
+### Requirement: Per-Span Usage and Generation Timing
+
+Every span MAY carry two agent-reported usage figures alongside its timing, so a
+reader can see where a run's tokens went and how fast generation started on
+each turn:
+
+- `token_count` — the tokens THIS turn consumed, as the harness reports its
+  usage. Absent means unreported (stored as 0); the run header's own
+  `token_count` remains the run-level figure and is never derived from the
+  spans.
+- `ttft_ms` — milliseconds from the span's start to its FIRST generated token
+  (time-to-first-token). Absent means unreported; 0 is a real measurement and
+  MUST be preserved as such.
+
+A negative `token_count` or `ttft_ms` MUST be rejected with `validation_failed`,
+like every other timing field. Both figures ride every surface that carries a
+span: the REST and MCP ingest bodies, the SSE stream payload, the derived run
+statistics, and the viewers. The capture guidance (the `run_capture` MCP
+prompt) MUST direct agents to fill them from their harness's own transcript —
+per-turn usage for `token_count`, and the start-to-first-token gap for
+`ttft_ms` when the harness records one.
+
+#### Scenario: Per-turn usage round-trips
+
+- **WHEN** a run is ingested whose spans carry `token_count` and `ttft_ms`
+- **THEN** every surface that returns those spans (REST read, MCP tool and
+  resource output, SSE stream) MUST report the figures as ingested, including
+  a `ttft_ms` of 0 surviving as a measurement rather than an absence
+
+#### Scenario: Negative usage rejected
+
+- **WHEN** an ingested span declares `token_count: -1` or `ttft_ms: -5`
+- **THEN** the server MUST reject the ingest with `validation_failed`
+
 ### Requirement: Run Model and Lifecycle
 
 A run MUST record the human `prompt`, an absolute `started_at`, an optional `ended_at`
@@ -275,6 +309,18 @@ count**, not stored as independent authoritative fields. Wall time MUST be `ende
 started_at` for a closed run and `now − started_at` while open; span count and tool-call
 count MUST be row counts (tool calls = spans with a non-null `tool`). Aggregates MAY be
 cached for a closed run, but the span rows MUST remain the source of truth.
+
+Two further figures derive from the per-span usage fields (SPEC-0004
+"Per-Span Usage and Generation Timing") over the same span rows: a **span-token
+sum** (the total of every span's `token_count`, distinct from the run header's own
+figure, so a reader can see how much of the reported total the turns account
+for) and a **mean time-to-first-token** (averaged over only the spans that
+reported a `ttft_ms`, staying 0 when none did). Both MUST be carried by every
+surface that returns the run statistics (the REST and MCP run reads). A viewer
+MAY leave either out while no span has reported it, rather than render a
+zero that reads as a measurement; once spans report usage, the web viewer's
+tokens tile MUST account for the span-token sum, falling back to it when the
+run header reported no total.
 
 Time-by-category MUST sum each span's **self time**: its `duration_ms` minus the portion
 of its interval covered by the union of its children's intervals (children may overlap

@@ -200,6 +200,14 @@ type SpanInput struct {
 	OutputTruncated bool
 	StartOffsetMS   int
 	DurationMS      int
+	// TokenCount is the tokens THIS turn consumed, as the harness reports its
+	// usage. 0 means unreported; the run-level TokenCount stays the one
+	// agent-reported figure the run header carries (SPEC-0004 "Run Model and
+	// Lifecycle").
+	TokenCount int64
+	// TTFTMS is milliseconds from the span's start to its first generated
+	// token (time-to-first-token). Nil means unreported; 0 is a measurement.
+	TTFTMS *int
 	// ProducedArtifactID is the public id of an artifact this write span
 	// produced. Non-empty only on a write span (SPEC-0004 "Produced-Artifact
 	// Link").
@@ -270,6 +278,8 @@ type Span struct {
 	Ref                 *OutputRef
 	StartOffsetMS       int
 	DurationMS          int
+	TokenCount          int64
+	TTFTMS              *int
 	ProducedArtifactIDs []string
 	Children            []*Span
 }
@@ -283,6 +293,15 @@ type Stats struct {
 	ToolCallCount    int
 	TokenCount       int64
 	TimeByCategoryMS map[Category]int64
+	// SpanTokenCount sums the per-span token_count figures, so a reader can
+	// see how much of the run's reported total the turns actually account for
+	// (and whether anyone reported per-turn usage at all). Distinct from
+	// TokenCount, which is the run header's own agent-reported figure.
+	SpanTokenCount int64
+	// AvgTTFTMS is the mean time-to-first-token over the spans that reported
+	// one (0 when none did): the generation-timing figure that separates "the
+	// model was slow to start" from "the model generated a lot".
+	AvgTTFTMS int64
 }
 
 // Run is a run with its ordered span tree and derived stats.
@@ -373,6 +392,14 @@ func prepareSpans(existingDepth map[string]int, existingChildCount map[string]in
 				b.add(i, t.field, errs.ReasonNotPositive, nil, errs.WithValue(strconv.Itoa(t.ms)),
 					errs.WithExpect("a non-negative number of milliseconds"))
 			}
+		}
+		if s.TokenCount < 0 {
+			b.add(i, "token_count", errs.ReasonNotPositive, nil, errs.WithValue(strconv.FormatInt(s.TokenCount, 10)),
+				errs.WithExpect("a non-negative number of tokens"))
+		}
+		if s.TTFTMS != nil && *s.TTFTMS < 0 {
+			b.add(i, "ttft_ms", errs.ReasonNotPositive, nil, errs.WithValue(strconv.Itoa(*s.TTFTMS)),
+				errs.WithExpect("a non-negative number of milliseconds"))
 		}
 	}
 
@@ -562,11 +589,20 @@ func computeStats(flat []*Span, tokenCount, wallMS int64) Stats {
 		TokenCount:       tokenCount,
 		TimeByCategoryMS: make(map[Category]int64, len(RecommendedCategories)),
 	}
+	var ttftSum, ttftN int64
 	for _, s := range flat {
 		if s.Tool != "" {
 			st.ToolCallCount++
 		}
 		st.TimeByCategoryMS[s.Category] += int64(s.DurationMS)
+		st.SpanTokenCount += s.TokenCount
+		if s.TTFTMS != nil {
+			ttftSum += int64(*s.TTFTMS)
+			ttftN++
+		}
+	}
+	if ttftN > 0 {
+		st.AvgTTFTMS = ttftSum / ttftN
 	}
 	return st
 }

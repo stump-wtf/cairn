@@ -586,12 +586,12 @@ func (s *Service) insertSpan(ctx context.Context, tx pgx.Tx, runID, streamSeq in
 		INSERT INTO spans
 			(run_id, span_id, parent_span_id, depth, seq, category, name, tool,
 			 args, output_inline, output_ref_sha256, output_size, output_truncated,
-			 start_offset_ms, duration_ms, stream_seq)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+			 start_offset_ms, duration_ms, token_count, ttft_ms, stream_seq)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
 		runID, p.in.SpanID, nullString(p.in.ParentSpanID), p.depth, p.seq,
 		string(p.in.Category), p.in.Name, nullString(p.in.Tool), args,
 		d.inline, nullString(d.refSHA()), d.size, d.truncated,
-		p.in.StartOffsetMS, p.in.DurationMS, streamSeq,
+		p.in.StartOffsetMS, p.in.DurationMS, p.in.TokenCount, p.in.TTFTMS, streamSeq,
 	); err != nil {
 		return fmt.Errorf("trajectory: insert span %q: %w", p.in.SpanID, err)
 	}
@@ -772,6 +772,8 @@ func spanFromPrepared(p preparedSpan, d spilled) *Span {
 		Args:          p.in.Args,
 		StartOffsetMS: p.in.StartOffsetMS,
 		DurationMS:    p.in.DurationMS,
+		TokenCount:    p.in.TokenCount,
+		TTFTMS:        p.in.TTFTMS,
 	}
 	if d.inline != nil {
 		sp.Inline = *d.inline
