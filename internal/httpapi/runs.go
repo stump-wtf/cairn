@@ -24,14 +24,19 @@ import (
 // store), so the adapter captures it at construction and mounts its routes
 // through this seam rather than the core router hard-coding trajectory-specific
 // paths — exactly the seam an out-of-tree share type would use to arrive by
-// registration alone. Writes require authentication and pass the CSRF seam (a
-// no-op for token callers, the guard the future cookie-session surface plugs
-// into); reads follow the run artifact's ADR-0007 link capability, so a valid
-// id reads and an unknown/expired id is a uniform 404.
+// registration alone. Writes require authentication, the artifacts:write
+// scope, and pass the CSRF seam (a no-op for token callers, the guard the
+// future cookie-session surface plugs into); reads follow the run artifact's
+// ADR-0007 link capability, so a valid id reads and an unknown/expired id is
+// a uniform 404.
 //
 // Governing: ADR-0002 (RouteMounter capability), ADR-0012 (chi sub-routers,
 // error envelope), SPEC-0004 (Trajectory Share — Run Ingestion), ADR-0007
-// (link-capability reads).
+// (link-capability reads), SPEC-0023 REQ "Closing the Audited Surfaces" (A7).
+//
+// @joestump 12/12/2026 - Run writes now gate on artifacts:write as well as
+// authentication (audit A7, issue #336): a read-only PAT or OAuth grant is a
+// uniform 403 before the handler runs, matching the POST /v1/artifacts gate.
 type runMux struct{ s *Server }
 
 // runMux satisfies the RouteMounter capability the registry seam iterates.
@@ -40,9 +45,9 @@ var _ sharetype.RouteMounter = runMux{}
 // MountRoutes registers the trajectory /v1/runs* endpoints on the /v1 router.
 func (m runMux) MountRoutes(r chi.Router) {
 	s := m.s
-	r.With(s.requireAuth, s.enforceCSRF).Post("/runs", s.handleCreateRun)
-	r.With(s.requireAuth, s.enforceCSRF).Post("/runs/{id}/spans", s.handleAppendSpans)
-	r.With(s.requireAuth, s.enforceCSRF).Post("/runs/{id}/close", s.handleCloseRun)
+	r.With(s.requireAuth, s.requireScope(scopeArtifactsWrite), s.enforceCSRF).Post("/runs", s.handleCreateRun)
+	r.With(s.requireAuth, s.requireScope(scopeArtifactsWrite), s.enforceCSRF).Post("/runs/{id}/spans", s.handleAppendSpans)
+	r.With(s.requireAuth, s.requireScope(scopeArtifactsWrite), s.enforceCSRF).Post("/runs/{id}/close", s.handleCloseRun)
 	r.Get("/runs/{id}", s.handleGetRun)
 	r.Get("/runs/{id}/spans/{spanID}/output", s.handleGetSpanOutput)
 	r.Get("/runs/{id}/stream", s.handleRunStream)

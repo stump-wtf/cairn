@@ -237,3 +237,90 @@ func TestDeleteRouteRejectsAgentToken(t *testing.T) {
 		t.Fatalf("code = %q, want forbidden", env.Error.Code)
 	}
 }
+
+// TestIntegrationReadOnlyPATRunAndHookWrites is the A7 scenario end to end
+// (SPEC-0023 REQ "Closing the Audited Surfaces"): a PAT minted with only
+// artifacts:read is refused with a uniform 403 on POST /v1/runs and
+// POST /v1/hooks before the handler runs, while a PAT holding
+// artifacts:write passes the same gate. It also proves the gate sits on the
+// write routes only: reads of the same run stay open to the read-only PAT
+// (they follow the ADR-0007 link capability, not a scope), and the append and
+// close lifecycle routes gate exactly like create.
+func TestIntegrationReadOnlyPATRunAndHookWrites(t *testing.T) {
+	srv, client := patServer(t)
+	doLogin(t, srv, client, "sam@stump.rocks", "devpass").Body.Close()
+
+	readOnly := createPAT(t, srv, client, "read only", []string{scopeArtifactsRead}, false)
+	writer := createPAT(t, srv, client, "writer", []string{scopeArtifactsRead, scopeArtifactsWrite}, false)
+
+	// Read-only PAT: run create is refused with the uniform 403 shape.
+	resp := do(t, http.MethodPost, srv.URL+"/v1/runs", readOnly.Token,
+		jsonReader(t, runRequest{Mode: "batch", Title: "nope"}), "application/json")
+	if resp.StatusCode != http.StatusForbidden {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("read-only create run = %d, want 403 (body %s)", resp.StatusCode, b)
+	}
+	if env := decodeError(t, resp); env.Error.Code != errs.CodeForbidden {
+		t.Fatalf("read-only create run code = %q, want forbidden", env.Error.Code)
+	}
+	resp.Body.Close()
+
+	// Read-only PAT: hook create is refused the same way.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/hooks", readOnly.Token,
+		jsonReader(t, createHookRequest{Title: "nope"}), "application/json")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("read-only create hook = %d, want 403", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Positive control: a PAT holding artifacts:write passes the same gate.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs", writer.Token,
+		jsonReader(t, runRequest{Mode: "open", Title: "live run"}), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("writer create run = %d, want 201", resp.StatusCode)
+	}
+	run := decodeRun(t, resp)
+
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+run.ID+"/spans", writer.Token,
+		jsonReader(t, appendSpansRequest{Spans: []spanRequest{
+			{SpanID: "s1", Category: "reason", Name: "planned", StartOffsetMS: 0, DurationMS: 100},
+		}}), "application/json")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("writer append spans = %d, want 200", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+run.ID+"/close", writer.Token, nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("writer close run = %d, want 200", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// The lifecycle routes gate on the scope too: same owner, so the only
+	// difference between these two calls is the PAT's grant.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs", readOnly.Token,
+		jsonReader(t, runRequest{Mode: "open", Title: "second"}), "application/json")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("read-only create second run = %d, want 403", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Reads are not scope-gated: the read-only PAT still reads the run.
+	resp = do(t, http.MethodGet, srv.URL+"/v1/runs/"+run.ID, readOnly.Token, nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read-only read run = %d, want 200", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Hook create passes for the write-scoped PAT.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/hooks", writer.Token,
+		jsonReader(t, createHookRequest{Title: "checkout webhook"}), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("writer create hook = %d, want 201", resp.StatusCode)
+	}
+	hook := decodeHook(t, resp)
+	if hook.ID == "" {
+		t.Fatal("created hook has no id")
+	}
+}

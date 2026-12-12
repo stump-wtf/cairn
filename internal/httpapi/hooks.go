@@ -7,7 +7,8 @@
 // hard-coding webhook-specific paths.
 //
 // This is the model + management story (issue #83): creation requires
-// authentication and passes the CSRF seam; every read follows the endpoint's
+// authentication, the artifacts:write scope, and passes the CSRF seam; every
+// read follows the endpoint's
 // ADR-0007 link capability, so a valid id reads and an unknown/expired id is
 // a uniform 404 with no owner check on the read path (SPEC-0005 "Read
 // endpoints MUST enforce the ADR-0007 link-capability policy"). The public,
@@ -18,7 +19,12 @@
 //
 // Governing: ADR-0002 (RouteMounter capability), ADR-0010 (Live Webhook
 // Endpoints), SPEC-0005 (Webhook Inspector — HTTP endpoints table), ADR-0007
-// (link-capability reads).
+// (link-capability reads), SPEC-0023 REQ "Closing the Audited Surfaces" (A7).
+//
+// @joestump 12/12/2026 - Hook creation now gates on artifacts:write as well
+// as authentication (audit A7, issue #336): a read-only PAT or OAuth grant is
+// a uniform 403 before the handler runs, mirroring runMux and the
+// POST /v1/artifacts gate.
 package httpapi
 
 import (
@@ -43,7 +49,7 @@ var _ sharetype.RouteMounter = hookMux{}
 // MountRoutes registers the webhook /v1/hooks* endpoints on the /v1 router.
 func (m hookMux) MountRoutes(r chi.Router) {
 	s := m.s
-	r.With(s.requireAuth, s.enforceCSRF).Post("/hooks", s.handleCreateHook)
+	r.With(s.requireAuth, s.requireScope(scopeArtifactsWrite), s.enforceCSRF).Post("/hooks", s.handleCreateHook)
 	r.Get("/hooks/{id}", s.handleGetHook)
 	r.Get("/hooks/{id}/requests", s.handleListHookRequests)
 	r.Get("/hooks/{id}/requests/{seq}", s.handleGetHookRequest)
