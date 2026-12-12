@@ -909,9 +909,9 @@ func (s *Server) renderWebError(w http.ResponseWriter, r *http.Request, err erro
 	var buf strings.Builder
 	if terr := s.webTmpl.ExecuteTemplate(&buf, "error", errPageView{
 		Status:  status,
-		Message: messageFor(errs.CodeOf(err)),
+		Message: messageForErr(err),
 	}); terr != nil {
-		http.Error(w, messageFor(errs.CodeOf(err)), status)
+		http.Error(w, messageForErr(err), status)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
