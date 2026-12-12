@@ -399,3 +399,132 @@ func TestRunAppendSurfacesTheServerViolation(t *testing.T) {
 		}
 	}
 }
+
+// deleteServer is the delete surface: DELETE /v1/artifacts/{id}, answering 204
+// for an owner, a uniform not-found for a non-owner, and a forbidden for an agent
+// token (ADR-0004 makes delete human-only).
+func deleteServer(t *testing.T, mode string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodDelete {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "not_found", "message": "not found or expired"},
+			})
+			return
+		}
+		switch mode {
+		case "agent":
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "forbidden", "message": "forbidden", "request_id": "req-del-1"},
+			})
+		case "nonowner":
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "not_found", "message": "not found or expired"},
+			})
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestDeletePrintsConfirmation: an owned artifact deletes and the confirmation
+// says it now reads as not found.
+func TestDeletePrintsConfirmation(t *testing.T) {
+	srv := deleteServer(t, "owner")
+
+	stdout, errOut, code := runCLI(t, emptyConfigPath(t), "", "delete", "abc123", "--url", srv.URL, "--token", "tok")
+	if code != int(cliexit.Success) {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	for _, want := range []string{"deleted abc123", "not found"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q, got:\n%s", want, stdout)
+		}
+	}
+}
+
+// TestDeleteAcceptsHandle: the mcp://cairn/<id> handle normalizes to the bare id
+// on the wire.
+func TestDeleteAcceptsHandle(t *testing.T) {
+	srv := deleteServer(t, "owner")
+
+	stdout, errOut, code := runCLI(t, emptyConfigPath(t), "", "delete", "mcp://cairn/abc123", "--url", srv.URL, "--token", "tok")
+	if code != int(cliexit.Success) {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	if !strings.Contains(stdout, "deleted abc123") {
+		t.Errorf("stdout = %q, want the bare id", stdout)
+	}
+}
+
+// TestDeleteJSONIsOneObject: --json emits a single object a script can parse.
+func TestDeleteJSONIsOneObject(t *testing.T) {
+	srv := deleteServer(t, "owner")
+
+	stdout, errOut, code := runCLI(t, emptyConfigPath(t), "", "delete", "abc123", "--json", "--url", srv.URL, "--token", "tok")
+	if code != int(cliexit.Success) {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	var out deleteResult
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("--json stdout is not one JSON object: %v\n%s", err, stdout)
+	}
+	if out.ID != "abc123" || !out.Deleted {
+		t.Errorf("result = %+v, want abc123 deleted", out)
+	}
+}
+
+// TestDeleteNonOwnerIsNotFound: a non-owner gets the uniform not-found, which is
+// what keeps a delete probe from leaking whether an id exists.
+func TestDeleteNonOwnerIsNotFound(t *testing.T) {
+	srv := deleteServer(t, "nonowner")
+
+	stdout, stderr, code := runCLI(t, emptyConfigPath(t), "", "delete", "abc123", "--url", srv.URL, "--token", "tok")
+	if code != int(cliexit.NotFound) {
+		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, cliexit.NotFound, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty on failure", stdout)
+	}
+	if !strings.Contains(stderr, "not found") {
+		t.Errorf("stderr = %q, want the not-found message", stderr)
+	}
+}
+
+// TestDeleteAgentIsForbidden: delete is human-only by design, so an agent token
+// gets a clear forbidden rather than a usage error.
+func TestDeleteAgentIsForbidden(t *testing.T) {
+	srv := deleteServer(t, "agent")
+
+	stdout, stderr, code := runCLI(t, emptyConfigPath(t), "", "delete", "abc123", "--url", srv.URL, "--token", "agent-tok")
+	if code != int(cliexit.Forbidden) {
+		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, cliexit.Forbidden, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty on failure", stdout)
+	}
+	for _, want := range []string{"cairn: forbidden:", "request_id=req-del-1"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr missing %q, got:\n%s", want, stderr)
+		}
+	}
+}
+
+// TestDeleteWithNoIDIsUsage: the argument count is checked before any request.
+func TestDeleteWithNoIDIsUsage(t *testing.T) {
+	srv := deleteServer(t, "owner")
+
+	_, stderr, code := runCLI(t, emptyConfigPath(t), "", "delete", "--url", srv.URL, "--token", "tok")
+	if code != int(cliexit.Usage) {
+		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, cliexit.Usage, stderr)
+	}
+	if !strings.Contains(stderr, "exactly one artifact id") {
+		t.Errorf("stderr = %q, want it to say how many ids it takes", stderr)
+	}
+}

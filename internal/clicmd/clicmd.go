@@ -88,6 +88,7 @@ interactive terminal, copied to the clipboard.
   cairn run append 9qz1a p1.json p2.json   page spans into an open run
   cairn run close 9qz1a     close a run last; a closed run refuses appends
   cairn run output 9qz1a s2 fetch one span's oversized output, raw
+  cairn delete 9qz1a        delete an artifact you own (human tokens only)
   cairn login                 authenticate with a Cairn server
   cairn whoami                show the current authentication state
   cairn logout                revoke this machine's session
@@ -137,6 +138,7 @@ decided by the server and only ever displayed here (SPEC-0008).`,
 		newCommentsCmd(streams, flags, configPathOverride),
 		newLoginCmd(streams, flags, configPathOverride),
 		newLogoutCmd(streams, flags, configPathOverride),
+		newDeleteCmd(streams, flags, configPathOverride),
 		newReadCmd(streams, flags, configPathOverride),
 		newRunCmd(streams, flags, configPathOverride),
 		newSearchCmd(streams),
