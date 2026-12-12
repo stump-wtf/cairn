@@ -203,6 +203,8 @@ func toStreamSpanView(sp trajectory.StreamSpan) streamSpanView {
 			Output:              sp.Inline,
 			StartOffsetMS:       sp.StartOffsetMS,
 			DurationMS:          sp.DurationMS,
+			TokenCount:          sp.TokenCount,
+			TTFTMS:              sp.TTFTMS,
 			ProducedArtifactIDs: sp.ProducedArtifactIDs,
 		},
 		StreamSeq: sp.StreamSeq,

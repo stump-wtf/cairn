@@ -1366,7 +1366,7 @@ Go and look before you write a single span. Two confirmed shapes, as worked exam
 
 If yours is neither, it still almost certainly exists — find it rather than assuming it does not. Look under the harness's data or state directory (` + "`~/.<harness>/`" + `, ` + "`~/.local/share/<harness>/`" + `, ` + "`~/Library/Application Support/<harness>/`" + `, or a ` + "`.<harness>/`" + ` folder in the project), and prefer the newest file, or the one whose name carries the current session id. A JSONL of turns and a SQLite database are the two common shapes; both are readable with tools you already have.
 
-From whatever you find, derive each span's ` + "`start_offset_ms`" + ` and ` + "`duration_ms`" + ` from real timestamps (a tool call runs from its invocation to its matching result), the ` + "`tool`" + ` name and ` + "`args`" + ` from the call itself, the ` + "`output`" + ` from the result, and ` + "`token_count`" + ` by summing usage. If you truly cannot find a transcript, say so plainly in your reply to the human and label the run's timings as estimated — a trace that looks measured but is not is worse than one that admits it is approximate.
+From whatever you find, derive each span's ` + "`start_offset_ms`" + ` and ` + "`duration_ms`" + ` from real timestamps (a tool call runs from its invocation to its matching result), the ` + "`tool`" + ` name and ` + "`args`" + ` from the call itself, the ` + "`output`" + ` from the result, the per-turn ` + "`token_count`" + ` from that turn's usage, and ` + "`ttft_ms`" + ` from the gap between the turn starting and its first generated token when your harness records one. If you truly cannot find a transcript, say so plainly in your reply to the human and label the run's timings as estimated — a trace that looks measured but is not is worse than one that admits it is approximate.
 
 **Put the content in ` + "`output`" + `.** This is the single most important thing, and the most commonly skipped. Every span's ` + "`output`" + ` is what a reader sees when they expand it. For a toolless turn, that is the reasoning/thinking text for that step. For a tool call, it is the stdout or the result. A span sent with only a name and a duration renders as an empty row — the viewer says so explicitly, because there is nothing else it can show. Never pre-truncate: large outputs are stored as blobs and fetched lazily.
 
@@ -1388,7 +1388,7 @@ A category outside both is accepted and rendered with a color hashed from its na
 
 **Get the timing right.** ` + "`start_offset_ms`" + ` is measured from the run's ` + "`started_at`" + `, and ` + "`duration_ms`" + ` is real elapsed time — read both from the transcript rather than estimating. The waterfall lays spans out on these, not on arrival order, so approximating them flattens the shape of the run — the parallelism, the long poll, the slow build. Elapsed time that is not work still belongs on the timeline, but say which kind it is: a step blocked on something external (CI, a rate limit, a queue) is ` + "`wait`" + `, while the human composing their next instruction is ` + "`prompt`" + `. The viewer draws a ` + "`prompt`" + ` span as a 💬 marker rather than a bar, precisely because someone taking four minutes to type says nothing about how the run performed — labelling that time ` + "`wait`" + ` puts a huge grey bar through the middle of the waterfall and buries the actual work. Give EVERY human turn its own ` + "`prompt`" + ` span — including the opening request, at ` + "`start_offset_ms`" + ` 0 with duration 0 — so the run visibly begins with 💬 and each later instruction marks where the work changed direction. (The viewer synthesizes an opening marker from the run's ` + "`prompt`" + ` field when the capture omits one, but an explicit span carries your real timings.)
 
-**Fill in the run header.** ` + "`title`" + ` (short and specific), ` + "`prompt`" + ` (the human's originating request — it becomes the opening turn), ` + "`model`" + `, and ` + "`token_count`" + `, which cannot be derived from the spans.
+**Fill in the run header.** ` + "`title`" + ` (short and specific), ` + "`prompt`" + ` (the human's originating request — it becomes the opening turn), ` + "`model`" + `, and ` + "`token_count`" + ` — the run total. When every span carries its own ` + "`token_count`" + `, send the sum of those as the header figure so the run stat and the turns agree; the viewer shows both and a reader can see how much of the total the turns account for.
 
 Send spans as a flat list; nesting is expressed through ` + "`parent_span_id`" + `, never by nesting the JSON.`
 
@@ -1452,6 +1452,8 @@ type mcpRunSpanInput struct {
 	OutputTruncated    bool   `json:"output_truncated,omitempty" jsonschema:"Set when output is already a truncated prefix of a larger result, so the viewer labels it truncated rather than implying it is complete."`
 	StartOffsetMS      int    `json:"start_offset_ms" jsonschema:"Milliseconds from the run's started_at to when this span began. The waterfall lays spans out on this, not on arrival order."`
 	DurationMS         int    `json:"duration_ms" jsonschema:"How long this span took, in milliseconds. Sets the bar width and feeds the time-by-category totals."`
+	TokenCount         int64  `json:"token_count,omitempty" jsonschema:"Tokens THIS turn consumed, as your harness reports its usage (prompt + completion). Omit when unknown. The run stat sums these, so per-turn usage is what lets a reader see where the tokens went."`
+	TTFTMS             *int   `json:"ttft_ms,omitempty" jsonschema:"Milliseconds from this span starting to its FIRST generated token (time-to-first-token), when your harness records it. Separates 'the model was slow to start' from 'the model generated a lot'. Omit when unknown; 0 is a real measurement."`
 	ProducedArtifactID string `json:"produced_artifact_id,omitempty" jsonschema:"Public id of a Cairn artifact this span produced. Renders the span as a link to that artifact."`
 }
 
@@ -1496,6 +1498,8 @@ func toRunSpanInputs(spans []mcpRunSpanInput) ([]trajectory.SpanInput, error) {
 			OutputTruncated:    sp.OutputTruncated,
 			StartOffsetMS:      sp.StartOffsetMS,
 			DurationMS:         sp.DurationMS,
+			TokenCount:         sp.TokenCount,
+			TTFTMS:             sp.TTFTMS,
 			ProducedArtifactID: sp.ProducedArtifactID,
 		})
 	}
@@ -1583,7 +1587,7 @@ type mcpRunCreateInput struct {
 	Title      string            `json:"title,omitempty" jsonschema:"Short title for the run, shown in the page header and any listing, e.g. 'msgbrowse #227: semantic status-banner component'."`
 	Prompt     string            `json:"prompt,omitempty" jsonschema:"The human's originating request, rendered as the opening turn of the activity stream."`
 	Model      string            `json:"model,omitempty" jsonschema:"Model identifier that produced the run, e.g. 'claude-opus-5'. Shown in the trace header."`
-	TokenCount int64             `json:"token_count,omitempty" jsonschema:"Total tokens the run consumed. Shown as a run stat; it cannot be derived from the spans."`
+	TokenCount int64             `json:"token_count,omitempty" jsonschema:"Total tokens the run consumed. Shown as a run stat; when every span carries its own token_count, send the sum of those so the header and the turns agree."`
 	StartedAt  time.Time         `json:"started_at,omitempty" jsonschema:"RFC 3339 timestamp for the start of the run. Every span's start_offset_ms is measured from here. Defaults to now."`
 	Spans      []mcpRunSpanInput `json:"spans,omitempty" jsonschema:"The run's spans, as a flat list; nesting is expressed through parent_span_id, not by nesting the JSON. Order does not matter — the viewer orders by start_offset_ms."`
 }

@@ -95,7 +95,8 @@ func (s *Service) loadSpans(ctx context.Context, runID int64) ([]*Span, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT span_id, COALESCE(parent_span_id, ''), depth, seq, category, name,
 		       COALESCE(tool, ''), args, output_inline, output_ref_sha256,
-		       output_size, output_truncated, start_offset_ms, duration_ms
+		       output_size, output_truncated, start_offset_ms, duration_ms,
+		       token_count, ttft_ms
 		FROM spans
 		WHERE run_id = $1
 		ORDER BY depth, seq`, runID)
@@ -117,7 +118,7 @@ func (s *Service) loadSpans(ctx context.Context, runID int64) ([]*Span, error) {
 		if err := rows.Scan(
 			&sp.SpanID, &sp.ParentSpanID, &sp.Depth, &sp.Seq, &sp.Category, &sp.Name,
 			&sp.Tool, &args, &inline, &refSHA, &size, &truncated,
-			&sp.StartOffsetMS, &sp.DurationMS,
+			&sp.StartOffsetMS, &sp.DurationMS, &sp.TokenCount, &sp.TTFTMS,
 		); err != nil {
 			return nil, fmt.Errorf("trajectory: scan span: %w", err)
 		}
@@ -226,7 +227,8 @@ func (s *Service) SpansAfter(ctx context.Context, publicID string, afterSeq int6
 	rows, err := s.pool.Query(ctx, `
 		SELECT span_id, COALESCE(parent_span_id, ''), depth, seq, category, name,
 		       COALESCE(tool, ''), args, output_inline, output_ref_sha256,
-		       output_size, output_truncated, start_offset_ms, duration_ms, stream_seq
+		       output_size, output_truncated, start_offset_ms, duration_ms,
+		       token_count, ttft_ms, stream_seq
 		FROM spans
 		WHERE run_id = $1 AND stream_seq > $2
 		ORDER BY stream_seq`, runID, afterSeq)
@@ -249,7 +251,7 @@ func (s *Service) SpansAfter(ctx context.Context, publicID string, afterSeq int6
 		if err := rows.Scan(
 			&sp.SpanID, &sp.ParentSpanID, &sp.Depth, &sp.Seq, &sp.Category, &sp.Name,
 			&sp.Tool, &args, &inline, &refSHA, &size, &truncated,
-			&sp.StartOffsetMS, &sp.DurationMS, &streamSeq,
+			&sp.StartOffsetMS, &sp.DurationMS, &sp.TokenCount, &sp.TTFTMS, &streamSeq,
 		); err != nil {
 			return nil, "", fmt.Errorf("trajectory: scan stream span: %w", err)
 		}

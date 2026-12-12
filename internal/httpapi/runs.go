@@ -86,6 +86,8 @@ type spanRequest struct {
 	OutputTruncated    bool            `json:"output_truncated,omitempty"`
 	StartOffsetMS      int             `json:"start_offset_ms"`
 	DurationMS         int             `json:"duration_ms"`
+	TokenCount         int64           `json:"token_count,omitempty"`
+	TTFTMS             *int            `json:"ttft_ms,omitempty"`
 	ProducedArtifactID string          `json:"produced_artifact_id,omitempty"`
 }
 
@@ -119,6 +121,8 @@ type statsView struct {
 	ToolCallCount    int              `json:"tool_call_count"`
 	TokenCount       int64            `json:"token_count"`
 	TimeByCategoryMS map[string]int64 `json:"time_by_category_ms"`
+	SpanTokenCount   int64            `json:"span_token_count"`
+	AvgTTFTMS        int64            `json:"avg_ttft_ms"`
 }
 
 type spanView struct {
@@ -134,6 +138,8 @@ type spanView struct {
 	OutputRef           *outputRefView  `json:"output_ref,omitempty"`
 	StartOffsetMS       int             `json:"start_offset_ms"`
 	DurationMS          int             `json:"duration_ms"`
+	TokenCount          int64           `json:"token_count,omitempty"`
+	TTFTMS              *int            `json:"ttft_ms,omitempty"`
 	ProducedArtifactIDs []string        `json:"produced_artifact_ids,omitempty"`
 	Children            []spanView      `json:"children,omitempty"`
 }
@@ -366,6 +372,8 @@ func toSpanInputs(reqs []spanRequest) []trajectory.SpanInput {
 			OutputTruncated:    sp.OutputTruncated,
 			StartOffsetMS:      sp.StartOffsetMS,
 			DurationMS:         sp.DurationMS,
+			TokenCount:         sp.TokenCount,
+			TTFTMS:             sp.TTFTMS,
 			ProducedArtifactID: sp.ProducedArtifactID,
 		})
 	}
@@ -400,6 +408,8 @@ func (s *Server) toRunResponse(run *trajectory.Run) runResponse {
 			ToolCallCount:    run.Stats.ToolCallCount,
 			TokenCount:       run.Stats.TokenCount,
 			TimeByCategoryMS: categoryMap(run.Stats.TimeByCategoryMS),
+			SpanTokenCount:   run.Stats.SpanTokenCount,
+			AvgTTFTMS:        run.Stats.AvgTTFTMS,
 		},
 		Spans: toSpanViews(run.Spans),
 	}
@@ -437,6 +447,8 @@ func toSpanViews(spans []*trajectory.Span) []spanView {
 			Output:              sp.Inline,
 			StartOffsetMS:       sp.StartOffsetMS,
 			DurationMS:          sp.DurationMS,
+			TokenCount:          sp.TokenCount,
+			TTFTMS:              sp.TTFTMS,
 			ProducedArtifactIDs: sp.ProducedArtifactIDs,
 			Children:            toSpanViews(sp.Children),
 		}

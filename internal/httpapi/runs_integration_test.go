@@ -162,6 +162,7 @@ func assertStatsEqual(t *testing.T, want, got statsView) {
 	t.Helper()
 	if got.WallTimeMS != want.WallTimeMS || got.SpanCount != want.SpanCount ||
 		got.ToolCallCount != want.ToolCallCount || got.TokenCount != want.TokenCount ||
+		got.SpanTokenCount != want.SpanTokenCount || got.AvgTTFTMS != want.AvgTTFTMS ||
 		len(got.TimeByCategoryMS) != len(want.TimeByCategoryMS) {
 		t.Fatalf("stats diverge:\n want = %+v\n got  = %+v", want, got)
 	}
@@ -454,3 +455,56 @@ func TestIntegrationRunOversizeBatchRejected(t *testing.T) {
 		t.Fatalf("code = %q, want payload_too_large", env.Error.Code)
 	}
 }
+
+// TestIntegrationRunPerSpanUsage pins the per-span usage figures end to end:
+// token_count and ttft_ms round-trip through POST /v1/runs and GET
+// /v1/runs/{id}, a reported ttft of 0 survives as a measurement (not an
+// absence), an unreported one stays absent, and the derived stats sum the
+// span tokens and average the reported TTFTs over the same span rows the
+// waterfall draws (SPEC-0004 "Derived Run Statistics").
+func TestIntegrationRunPerSpanUsage(t *testing.T) {
+	srv := testServer(t, noRateLimit(), storeOpts())
+	ttft0 := 0
+
+	resp := do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		jsonReader(t, runRequest{Mode: "batch", Title: "usage round trip", Prompt: "measure the turns",
+			Model: "test-model", TokenCount: 9000, StartedAt: fixedRunStart,
+			Spans: []spanRequest{
+				{SpanID: "s1", Category: "reason", Name: "plan", StartOffsetMS: 0, DurationMS: 1000, TokenCount: 1000, TTFTMS: &ttft0},
+				{SpanID: "s2", Category: "exec", Tool: "bash", Name: "run", StartOffsetMS: 1000, DurationMS: 2000, TokenCount: 3000, TTFTMS: intPtr(120)},
+				{SpanID: "s3", Category: "read", Tool: "read", Name: "read", StartOffsetMS: 3000, DurationMS: 500, TokenCount: 5000},
+			}}),
+		"application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create = %d, want 201", resp.StatusCode)
+	}
+	created := decodeRun(t, resp)
+
+	got := decodeRun(t, do(t, http.MethodGet, srv.URL+"/v1/runs/"+created.ID, "", nil, ""))
+	f := flattenSpans(got.Spans)
+
+	if f["s1"].TokenCount != 1000 || f["s1"].TTFTMS == nil || *f["s1"].TTFTMS != 0 {
+		t.Fatalf("s1 usage = %+v, want token_count 1000 and ttft_ms 0 (a measurement, not an absence)", f["s1"])
+	}
+	if f["s2"].TokenCount != 3000 || f["s2"].TTFTMS == nil || *f["s2"].TTFTMS != 120 {
+		t.Fatalf("s2 usage = %+v, want token_count 3000 and ttft_ms 120", f["s2"])
+	}
+	if f["s3"].TokenCount != 5000 || f["s3"].TTFTMS != nil {
+		t.Fatalf("s3 usage = %+v, want token_count 5000 and no ttft_ms (unreported stays absent)", f["s3"])
+	}
+
+	// Derived stats: the sum over every span's tokens, and the mean over only
+	// the spans that reported one ((0 + 120) / 2 = 60).
+	if got.Stats.SpanTokenCount != 9000 {
+		t.Fatalf("span_token_count = %d, want 9000", got.Stats.SpanTokenCount)
+	}
+	if got.Stats.AvgTTFTMS != 60 {
+		t.Fatalf("avg_ttft_ms = %d, want 60", got.Stats.AvgTTFTMS)
+	}
+	// The run header's own figure is untouched by the per-span sum.
+	if got.Stats.TokenCount != 9000 || got.TokenCount != 9000 {
+		t.Fatalf("run token_count = stats %d / header %d, want 9000/9000", got.Stats.TokenCount, got.TokenCount)
+	}
+}
+
+func intPtr(v int) *int { return &v }

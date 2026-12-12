@@ -9,6 +9,18 @@ reaches 1.0.
 
 ### Added
 
+- **Per-span token usage and generation timing** (SPEC-0004). A run's stats could
+  answer "how long did it take, and how many tool calls?" but never "where did the
+  tokens go, and how fast did generation start?" Every span can now carry
+  `token_count` — the tokens this turn consumed, as the harness reports its usage —
+  and `ttft_ms`, the milliseconds from the span's start to its first generated
+  token. Both ride every surface that carries a span: REST and MCP ingest, the SSE
+  stream, the derived run stats (a span-token sum and a mean time-to-first-token
+  over the same span rows the waterfall draws), the web viewer's stream rows and
+  RUN-panel tiles, and the A2UI flame graph. The `run_capture` prompt directs
+  agents to fill them from the harness's own transcript. A `ttft_ms` of 0 is
+  preserved as a measurement; an unreported one stays absent.
+
 - **`cairn comments`, the read half of a thread** (SPEC-0008 / SPEC-0006, #494).
   The CLI could post a comment but never read one back: `cairn read --json` reports
   `comment_count` and no `comments`, so a script that asked the read for a thread got

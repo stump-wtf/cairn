@@ -620,9 +620,10 @@ func a2uiBundleSurfaceID(bundleID string) string { return "cairn-bundle-" + bund
 // a2uiRunView renders a trajectory run as an A2UI component tree:
 //
 //	Card "header"  — title, model, status, started_at, prompt (truncated)
-//	Card "stats"   — wall time, span count, tool calls, tokens; a stacked
-//	                 time-by-category bar with a glyph legend; the top
-//	                 self-time hot spots
+//	Card "stats"   — wall time, span count, tool calls, tokens, and (once the
+//	                 capture reports them) the mean time-to-first-token and the
+//	                 per-turn token sum; a stacked time-by-category bar with a
+//	                 glyph legend; the top self-time hot spots
 //	Card "spans"   — a TUI flame graph: a timeline ruler, then one row per
 //	                 span with the tree-indented label in a fixed column and
 //	                 a bar in a fixed-width gutter, positioned by start
@@ -688,13 +689,26 @@ func a2uiRunView(resp runResponse, gutterW int) a2uiEnvelope {
 	row = append(row,
 		"stats-wall", "stats-spans", "stats-tools", "stats-tokens",
 	)
-	components = append(components,
+	statsComps := []a2uiComponent{
 		a2uiText("stats-wall", "wall "+a2uiMS(stats.WallTimeMS), "caption"),
 		a2uiText("stats-spans", fmt.Sprintf("%d spans", stats.SpanCount), "caption"),
 		a2uiText("stats-tools", fmt.Sprintf("%d tools", stats.ToolCallCount), "caption"),
 		a2uiText("stats-tokens", fmt.Sprintf("%d tokens", stats.TokenCount), "caption"),
-		a2uiRow("stats-row", row),
-	)
+	}
+	// The generation-timing and per-turn-usage figures join the row only once
+	// the capture reported them: an average over an empty set would read as a
+	// fabricated zero, and a span-token sum identical to the run total adds
+	// nothing the tokens caption does not already say.
+	if stats.AvgTTFTMS > 0 {
+		row = append(row, "stats-ttft")
+		statsComps = append(statsComps, a2uiText("stats-ttft", fmt.Sprintf("avg ttft %dms", stats.AvgTTFTMS), "caption"))
+	}
+	if stats.SpanTokenCount > 0 && stats.SpanTokenCount != stats.TokenCount {
+		row = append(row, "stats-span-tokens")
+		statsComps = append(statsComps, a2uiText("stats-span-tokens", fmt.Sprintf("%d span tokens", stats.SpanTokenCount), "caption"))
+	}
+	statsComps = append(statsComps, a2uiRow("stats-row", row))
+	components = append(components, statsComps...)
 
 	ranked, lookup := a2uiRankCategories(stats.TimeByCategoryMS)
 	if len(ranked) > 0 {
@@ -766,6 +780,16 @@ func a2uiRunView(resp runResponse, gutterW int) a2uiEnvelope {
 				label += "[" + sp.Category + "] "
 			}
 			label = a2uiLabelSanitizer.Replace(label + a2uiSpanName(sp))
+			// Per-turn usage rides the row: tokens this turn consumed and, when
+			// reported, its time-to-first-token — the two figures a reader
+			// scrubbing a flame graph asks about next.
+			usage := ""
+			if sp.TokenCount > 0 {
+				usage += fmt.Sprintf(" · %d tok", sp.TokenCount)
+			}
+			if sp.TTFTMS != nil {
+				usage += fmt.Sprintf(" · ttft %dms", *sp.TTFTMS)
+			}
 			var line string
 			if wall > 0 {
 				cat, ok := lookup[sp.Category]
@@ -774,9 +798,9 @@ func a2uiRunView(resp runResponse, gutterW int) a2uiEnvelope {
 				}
 				line = a2uiPadLabel(label, a2uiFlameLabelW) +
 					"▕" + a2uiFlameBar(sp.StartOffsetMS, sp.DurationMS, wall, gutterW, cat) + "▏ " +
-					a2uiMS(int64(sp.DurationMS))
+					a2uiMS(int64(sp.DurationMS)) + usage
 			} else {
-				line = label + " · " + a2uiMS(int64(sp.DurationMS))
+				line = label + " · " + a2uiMS(int64(sp.DurationMS)) + usage
 			}
 			rowIDs = append(rowIDs, id)
 			components = append(components, a2uiText(id, line, "body"))
