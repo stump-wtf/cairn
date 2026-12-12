@@ -152,6 +152,11 @@ type Config struct {
 	HookIngressRateBurst      int
 	HookEndpointRatePerSecond float64
 	HookEndpointRateBurst     int
+	// HookRequestCapMax is the operator ceiling on a hook's request_cap
+	// (CAIRN_HOOK_REQUEST_CAP_MAX, default 5000; SPEC-0023 REQ "Closing the
+	// Audited Surfaces", A15), handed to the webhook service so a hook created
+	// with a larger ring buffer is clamped to it.
+	HookRequestCapMax int
 	// Redaction is the ingest secret scanner the comment, trace and webhook
 	// write paths mask credentials with (ADR-0023, SPEC-0017), and Metrics
 	// counts its scans in cairn_redactions_total and may be nil. cairn serve always
@@ -337,9 +342,10 @@ func New(st *store.Store, reg *sharetype.Registry, auth Authenticator, cfg Confi
 			Logger:    logger,
 		})
 		hookSvc = webhook.NewService(st.Pool(), st.ObjectStore(), webhook.Options{
-			Scanner: cfg.Redaction,
-			Metrics: cfg.Metrics,
-			Logger:  logger,
+			Scanner:       cfg.Redaction,
+			Metrics:       cfg.Metrics,
+			Logger:        logger,
+			RequestCapMax: cfg.HookRequestCapMax,
 		})
 		// The web session store lives in the same Postgres as the core, so the
 		// single binary carries its schema and a scaled deployment shares one

@@ -142,3 +142,39 @@ func TestOIDCTrustEmail(t *testing.T) {
 		t.Fatal("Load() accepted a malformed CAIRN_OIDC_TRUST_EMAIL")
 	}
 }
+
+// TestLoadHookRequestCapMax covers CAIRN_HOOK_REQUEST_CAP_MAX (SPEC-0023
+// REQ "Closing the Audited Surfaces", A15): the operator ceiling on a
+// hook's request_cap defaults to 5000, and a malformed or non-positive
+// value fails boot.
+//
+// @joestump-agent 12/12/2026 - Added for cairn#341.
+func TestLoadHookRequestCapMax(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HookRequestCapMax != 5000 {
+			t.Errorf("HookRequestCapMax = %d, want 5000", c.HookRequestCapMax)
+		}
+	})
+	t.Run("set", func(t *testing.T) {
+		t.Setenv("CAIRN_HOOK_REQUEST_CAP_MAX", "250")
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HookRequestCapMax != 250 {
+			t.Errorf("HookRequestCapMax = %d, want 250", c.HookRequestCapMax)
+		}
+	})
+	for _, val := range []string{"0", "-1", "lots"} {
+		t.Run(val, func(t *testing.T) {
+			t.Setenv("CAIRN_HOOK_REQUEST_CAP_MAX", val)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "CAIRN_HOOK_REQUEST_CAP_MAX") {
+				t.Errorf("Load() err = %v, want an error naming CAIRN_HOOK_REQUEST_CAP_MAX", err)
+			}
+		})
+	}
+}

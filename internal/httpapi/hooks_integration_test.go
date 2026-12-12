@@ -278,3 +278,29 @@ func TestIntegrationHookMalformedSeqRejected(t *testing.T) {
 		t.Fatalf("code = %q, want validation_failed", env.Error.Code)
 	}
 }
+
+// TestIntegrationHookRequestCapCeiling proves the operator ceiling on a
+// hook's request_cap reaches the REST surface (SPEC-0023 REQ "Closing the
+// Audited Surfaces", A15): an over-ceiling create is clamped, and the
+// response says so by carrying the clamped cap alongside the ceiling it was
+// clamped to.
+func TestIntegrationHookRequestCapCeiling(t *testing.T) {
+	cfg := noRateLimit()
+	cfg.HookRequestCapMax = 100
+	srv, _ := hookTestServer(t, cfg, storeOpts())
+
+	created := decodeHook(t, do(t, http.MethodPost, srv.URL+"/v1/hooks", "joe",
+		jsonReader(t, createHookRequest{RequestCap: 5000}), "application/json"))
+	if created.RequestCap != 100 {
+		t.Fatalf("over-ceiling create: request_cap = %d, want clamped to 100", created.RequestCap)
+	}
+	if created.RequestCapMax != 100 {
+		t.Fatalf("request_cap_max = %d, want 100", created.RequestCapMax)
+	}
+
+	under := decodeHook(t, do(t, http.MethodPost, srv.URL+"/v1/hooks", "joe",
+		jsonReader(t, createHookRequest{RequestCap: 40}), "application/json"))
+	if under.RequestCap != 40 || under.RequestCapMax != 100 {
+		t.Fatalf("under-ceiling create = %+v, want cap 40 under ceiling 100", under)
+	}
+}

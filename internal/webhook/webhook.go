@@ -13,7 +13,12 @@
 // share type.
 //
 // Governing: ADR-0010 (Live Webhook Endpoints and Real-Time Stream Capture),
-// ADR-0008 (Storage & Content Model), SPEC-0005 (Webhook Inspector).
+// ADR-0008 (Storage & Content Model), SPEC-0005 (Webhook Inspector),
+// ADR-0029 (Teams and Tenancy), SPEC-0023 (Teams and Tenancy).
+//
+// @joestump-agent 12/12/2026 - Added the operator request_cap ceiling
+// (cairn#341, audit finding A15): DefaultRequestCapMax and the clamp in
+// CreateEndpoint.
 package webhook
 
 import (
@@ -31,6 +36,13 @@ import (
 // captured requests are retained; overflow evicts the oldest (SPEC-0005
 // "Ring-Buffer Retention and Caps", e.g. N = 500).
 const DefaultRequestCap = 500
+
+// DefaultRequestCapMax is the operator's default ceiling on a hook's
+// request_cap (CAIRN_HOOK_REQUEST_CAP_MAX): a hook created with a larger
+// ring buffer is clamped to it, so one user cannot monopolize shared
+// storage with a giant buffer (SPEC-0023 REQ "Closing the Audited
+// Surfaces", audit finding A15).
+const DefaultRequestCapMax = 5000
 
 // DefaultResponseStatus is the fixed, benign status the open ingress
 // (internal/httpapi's `ANY /h/{id}` route) records for every capture unless

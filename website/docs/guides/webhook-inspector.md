@@ -24,7 +24,10 @@ curl -sS https://cairn.stump.wtf/v1/hooks \
 ```
 
 Both fields are optional. `request_cap` is how many recent requests to keep. It defaults
-to 500, and the oldest requests drop off as new ones arrive. The response carries the
+to 500, and the oldest requests drop off as new ones arrive. The operator can cap it
+(`CAIRN_HOOK_REQUEST_CAP_MAX`, default 5000): a larger ask is clamped to the ceiling, and
+the response reports both the clamped `request_cap` and the `request_cap_max` it was
+clamped to. The response carries the
 addresses you need:
 
 ```json

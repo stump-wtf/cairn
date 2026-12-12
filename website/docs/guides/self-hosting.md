@@ -90,6 +90,7 @@ optional redaction allowlist that `CAIRN_REDACTION_ALLOWLIST_FILE` names (see
 | `CAIRN_OAUTH_RATE_PER_SECOND` / `CAIRN_OAUTH_RATE_BURST` | `10` / `30` | Dedicated per-IP limit on the OAuth bootstrap endpoints. |
 | `CAIRN_HOOK_INGRESS_RATE_PER_SECOND` / `CAIRN_HOOK_INGRESS_RATE_BURST` | `5` / `20` | Per-source-IP limit on the anonymous-write `ANY /h/{id}` webhook route — deliberately separate from, and tighter than, the general budget. |
 | `CAIRN_HOOK_ENDPOINT_RATE_PER_SECOND` / `CAIRN_HOOK_ENDPOINT_RATE_BURST` | `10` / `50` | Per-endpoint limit on the same route. |
+| `CAIRN_HOOK_REQUEST_CAP_MAX` | `5000` | Operator ceiling on a hook's `request_cap`: a hook created with a larger ring buffer is clamped to it, and the create response carries the clamped cap. Must be at least 1. |
 | `CAIRN_REAP_INTERVAL` / `CAIRN_REAP_BATCH` / `CAIRN_REAP_OBJECT_GRACE` | `1h` / `500` / `1h` | Background expiry-reaper tuning. |
 | `CAIRN_SEARCH_INDEX_WORKERS` | `2` | How many goroutines drain the lexical search index queue. Indexing never runs inside a create, so raising this only clears a backlog faster. Must be at least 1. |
 | `CAIRN_SEARCH_LANGUAGE` | `english` | The Postgres text-search configuration the index is built with: any `pg_ts_config` name your database has (`simple`, `german`, …). Keep it constant for one database — changing it changes how existing rows tokenize, so run `cairn search reindex` afterwards. A name Postgres rejects fails boot. |

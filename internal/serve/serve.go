@@ -358,6 +358,7 @@ func Run(ctx context.Context, logger *slog.Logger) error {
 		HookIngressRateBurst:      cfg.HookIngressRateBurst,
 		HookEndpointRatePerSecond: cfg.HookEndpointRatePerSecond,
 		HookEndpointRateBurst:     cfg.HookEndpointRateBurst,
+		HookRequestCapMax:         cfg.HookRequestCapMax,
 
 		// Comments, traces and webhook captures are masked before they are
 		// stored (SPEC-0017).

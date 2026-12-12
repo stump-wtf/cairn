@@ -162,6 +162,12 @@ type Config struct {
 	HookIngressRateBurst      int
 	HookEndpointRatePerSecond float64
 	HookEndpointRateBurst     int
+	// HookRequestCapMax is the operator ceiling on a hook's request_cap
+	// (CAIRN_HOOK_REQUEST_CAP_MAX, default 5000; SPEC-0023 REQ "Closing the
+	// Audited Surfaces", audit finding A15): a hook created with a larger
+	// ring buffer is clamped to it, so one user cannot monopolize shared
+	// storage with a giant buffer.
+	HookRequestCapMax int
 
 	// APITokensRaw is the unparsed CAIRN_API_TOKENS value: a comma-separated list
 	// of `secret:<user>[:agent|:human]` static bearer credentials, each acting
@@ -353,6 +359,16 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	c.HookEndpointRateBurst = int(hookEndpointBurst)
+	// Governing: ADR-0029 (Teams and Tenancy), SPEC-0023 REQ "Closing the
+	// Audited Surfaces" (A15).
+	var hookCapMax int64
+	if hookCapMax, err = envInt64("CAIRN_HOOK_REQUEST_CAP_MAX", 5000); err != nil {
+		return nil, err
+	}
+	if hookCapMax < 1 {
+		return nil, fmt.Errorf("config CAIRN_HOOK_REQUEST_CAP_MAX: must be at least 1")
+	}
+	c.HookRequestCapMax = int(hookCapMax)
 	if err := loadRedaction(c); err != nil {
 		return nil, err
 	}

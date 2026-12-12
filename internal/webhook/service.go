@@ -51,8 +51,11 @@ type Service struct {
 	obj             objectstore.ObjectStore
 	inlineThreshold int64
 	maxBodyBytes    int64
-	newID           func() (string, error)
-	now             func() time.Time
+	// requestCapMax is the operator ceiling on a hook's request_cap, applied
+	// at create time (SPEC-0023 REQ "Closing the Audited Surfaces", A15).
+	requestCapMax int
+	newID         func() (string, error)
+	now           func() time.Time
 	// hub fans each captured request out to live SSE and MCP subscribers of an
 	// endpoint. It is process-local: one binary owns the capture, so its
 	// in-memory fan-out and the persisted hook_requests rows are the same
@@ -74,6 +77,11 @@ type Options struct {
 	// MaxBodyBytes caps a single captured request body (default 5 MiB); a body
 	// past it is rejected with payload_too_large.
 	MaxBodyBytes int64
+	// RequestCapMax is the operator ceiling on a hook's request_cap: a hook
+	// created with a larger ring buffer is clamped to it (default
+	// DefaultRequestCapMax; SPEC-0023 REQ "Closing the Audited Surfaces",
+	// A15).
+	RequestCapMax int
 	// NewID overrides public-id generation; tests inject forced collisions.
 	NewID func() (string, error)
 	// Now overrides the clock, for deterministic tests.
@@ -96,6 +104,13 @@ type Options struct {
 // itself will accept (SPEC-0005 "Request Body Size Limits").
 func (s *Service) MaxBodyBytes() int64 { return s.maxBodyBytes }
 
+// RequestCapMax reports the operator ceiling on a hook's request_cap that
+// this Service enforces at create time (default DefaultRequestCapMax, or
+// Options.RequestCapMax when set), so transports can show owners the bound
+// their ring buffer was clamped to (SPEC-0023 REQ "Closing the Audited
+// Surfaces", A15).
+func (s *Service) RequestCapMax() int { return s.requestCapMax }
+
 // NewService constructs a Service over a Postgres pool and an object store.
 func NewService(pool *pgxpool.Pool, obj objectstore.ObjectStore, opts Options) *Service {
 	s := &Service{
@@ -103,6 +118,7 @@ func NewService(pool *pgxpool.Pool, obj objectstore.ObjectStore, opts Options) *
 		obj:             obj,
 		inlineThreshold: opts.InlineThresholdBytes,
 		maxBodyBytes:    opts.MaxBodyBytes,
+		requestCapMax:   opts.RequestCapMax,
 		newID:           opts.NewID,
 		now:             opts.Now,
 		hub:             newHub(),
@@ -120,6 +136,9 @@ func NewService(pool *pgxpool.Pool, obj objectstore.ObjectStore, opts Options) *
 	}
 	if s.maxBodyBytes <= 0 {
 		s.maxBodyBytes = defaultMaxBodyBytes
+	}
+	if s.requestCapMax <= 0 {
+		s.requestCapMax = DefaultRequestCapMax
 	}
 	if s.newID == nil {
 		s.newID = id.New
@@ -141,6 +160,14 @@ func (s *Service) CreateEndpoint(ctx context.Context, in EndpointInput) (*Endpoi
 	reqCap := in.RequestCap
 	if reqCap == 0 {
 		reqCap = DefaultRequestCap
+	}
+	// Governing: ADR-0029 (Teams and Tenancy), SPEC-0023 REQ "Closing the
+	// Audited Surfaces" (A15): the operator's ceiling bounds how much shared
+	// storage one hook may claim; an over-ceiling request is clamped, and the
+	// create response says so by carrying the clamped RequestCap alongside
+	// the ceiling it was clamped to.
+	if reqCap > s.requestCapMax {
+		reqCap = s.requestCapMax
 	}
 
 	tx, err := s.pool.Begin(ctx)

@@ -56,7 +56,8 @@ func (m hookMux) MountRoutes(r chi.Router) {
 // principal — never a client claim (SPEC-0002 "Channel is server-derived");
 // only on_behalf_of records the human an agent is acting for. RequestCap lets
 // an owner shrink or grow the ring buffer; zero takes the SPEC-0005 default
-// (500).
+// (500), and a value above the operator's ceiling (CAIRN_HOOK_REQUEST_CAP_MAX)
+// is clamped to it (SPEC-0023 REQ "Closing the Audited Surfaces", A15).
 type createHookRequest struct {
 	Title      string `json:"title,omitempty"`
 	OnBehalfOf string `json:"on_behalf_of,omitempty"`
@@ -72,17 +73,22 @@ type createHookRequest struct {
 // external, unauthenticated senders point at — a DIFFERENT address than URL
 // (the human web-shell page for the same endpoint).
 type hookResponse struct {
-	ID         string         `json:"id"`
-	URL        string         `json:"url"`
-	IngressURL string         `json:"ingress_url"`
-	MCP        string         `json:"mcp"`
-	Title      string         `json:"title,omitempty"`
-	RequestCap int            `json:"request_cap"`
-	Provenance provenanceView `json:"provenance"`
-	ExpiresAt  time.Time      `json:"expires_at"`
-	CreatedAt  time.Time      `json:"created_at"`
-	Requests   []requestView  `json:"requests"`
-	NextBefore int64          `json:"next_before,omitempty"`
+	ID         string `json:"id"`
+	URL        string `json:"url"`
+	IngressURL string `json:"ingress_url"`
+	MCP        string `json:"mcp"`
+	Title      string `json:"title,omitempty"`
+	RequestCap int    `json:"request_cap"`
+	// RequestCapMax is the operator ceiling the ring buffer was clamped to at
+	// create time (CAIRN_HOOK_REQUEST_CAP_MAX; SPEC-0023 REQ "Closing the
+	// Audited Surfaces", A15), so an owner whose request_cap was over the
+	// ceiling can see the bound their buffer now carries.
+	RequestCapMax int            `json:"request_cap_max"`
+	Provenance    provenanceView `json:"provenance"`
+	ExpiresAt     time.Time      `json:"expires_at"`
+	CreatedAt     time.Time      `json:"created_at"`
+	Requests      []requestView  `json:"requests"`
+	NextBefore    int64          `json:"next_before,omitempty"`
 }
 
 // requestView is the JSON view of one captured request's metadata (SPEC-0005
@@ -327,6 +333,9 @@ func (s *Server) toHookResponse(ep *webhook.Endpoint, reqs []webhook.Request, ne
 		MCP:        "mcp://cairn" + prefixedPath(pref.MCP, ep.PublicID),
 		Title:      ep.Title,
 		RequestCap: ep.RequestCap,
+		// Governing: ADR-0029 (Teams and Tenancy), SPEC-0023 REQ "Closing the
+		// Audited Surfaces" (A15).
+		RequestCapMax: s.hook.RequestCapMax(),
 		Provenance: provenanceView{
 			Actor:      ep.Provenance.ActorID,
 			OnBehalfOf: ep.Provenance.OnBehalfOf,

@@ -491,3 +491,47 @@ func TestIntegrationCreateEndpointRefusesMalformedOwnerIDs(t *testing.T) {
 		t.Fatalf("%d artifacts persisted by refused creates, want 0", n)
 	}
 }
+
+// TestIntegrationRequestCapCeiling proves the operator ceiling on a hook's
+// request_cap (SPEC-0023 REQ "Closing the Audited Surfaces", A15): an
+// over-ceiling create is clamped to the ceiling, an under-ceiling create is
+// stored as sent, and the ring buffer evicts against the clamped cap.
+func TestIntegrationRequestCapCeiling(t *testing.T) {
+	svc, pool := newHarness(t)
+	ctx := context.Background()
+
+	if svc.RequestCapMax() != DefaultRequestCapMax {
+		t.Fatalf("RequestCapMax = %d, want default %d", svc.RequestCapMax(), DefaultRequestCapMax)
+	}
+	over := newEndpoint(t, svc, EndpointInput{RequestCap: DefaultRequestCapMax + 1000})
+	if over.RequestCap != DefaultRequestCapMax {
+		t.Fatalf("over-ceiling create: request_cap = %d, want clamped to %d", over.RequestCap, DefaultRequestCapMax)
+	}
+	under := newEndpoint(t, svc, EndpointInput{RequestCap: 7})
+	if under.RequestCap != 7 {
+		t.Fatalf("under-ceiling create: request_cap = %d, want 7", under.RequestCap)
+	}
+
+	// A tightened ceiling clamps harder, and eviction runs against the
+	// clamped cap: five captures on a cap-3 endpoint keep the newest three.
+	tight := NewService(pool, objectstore.NewMemory(), Options{Scanner: testScanner(t), RequestCapMax: 3})
+	te := newEndpoint(t, tight, EndpointInput{RequestCap: 10})
+	if te.RequestCap != 3 {
+		t.Fatalf("tight-ceiling create: request_cap = %d, want 3", te.RequestCap)
+	}
+	for i := 1; i <= 5; i++ {
+		if _, err := tight.Capture(ctx, te.PublicID, CaptureInput{Method: "GET", Path: "/", Status: 200}); err != nil {
+			t.Fatalf("capture %d: %v", i, err)
+		}
+	}
+	page, err := tight.ListRequests(ctx, te.PublicID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Requests) != 3 {
+		t.Fatalf("buffer after 5 captures at cap 3 = %d rows, want 3", len(page.Requests))
+	}
+	if page.Requests[0].Seq != 5 || page.Requests[2].Seq != 3 {
+		t.Fatalf("buffer seqs = %d..%d, want newest-first 5,4,3", page.Requests[0].Seq, page.Requests[len(page.Requests)-1].Seq)
+	}
+}
