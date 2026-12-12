@@ -381,8 +381,14 @@ func TestIntegrationRunClosedConflict(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("append to closed run = %d, want 409", resp.StatusCode)
 	}
-	if env := decodeError(t, resp); env.Error.Code != "conflict" {
+	env := decodeError(t, resp)
+	if env.Error.Code != "conflict" {
 		t.Fatalf("code = %q, want conflict", env.Error.Code)
+	}
+	// The message names the reason, so a caller can tell "closed" from any
+	// other conflict (cairn#512).
+	if env.Error.Message != "run is closed; appends are refused" {
+		t.Errorf("message = %q, want it to name the closed run as the reason", env.Error.Message)
 	}
 
 	// Non-owner cannot close an open run.
