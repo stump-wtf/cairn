@@ -1641,13 +1641,17 @@ func (s *Server) mcpCreateRun(ctx context.Context, req *mcp.CallToolRequest, in 
 		Auth:      creator.Auth,
 	}
 	var run *trajectory.Run
+	if err := checkRunMode(in.Mode); err != nil {
+		return nil, mcpRunOutput{}, s.mcpToolErr(ctx, "run_create", err)
+	}
+	if err := checkRunContent(in.Mode, in.Title, in.Prompt, len(in.Spans)); err != nil {
+		return nil, mcpRunOutput{}, s.mcpToolErr(ctx, "run_create", err)
+	}
 	switch in.Mode {
 	case "", "batch":
 		run, err = s.traj.CreateBatchRun(ctx, rin)
 	case "open":
 		run, err = s.traj.OpenRun(ctx, rin)
-	default:
-		return nil, mcpRunOutput{}, s.mcpToolErr(ctx, "run_create", checkRunMode(in.Mode))
 	}
 	if err != nil {
 		return nil, mcpRunOutput{}, s.mcpToolErr(ctx, "run_create", err)

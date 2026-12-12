@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -516,6 +517,84 @@ func TestIntegrationRunPerSpanUsage(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+// TestIntegrationRunEmptyEnvelopeRejected is cairn#513: a run body that decodes
+// to nothing meaningful is a 400 naming the missing fields, and creates no run.
+// Go's decoder ignores unknown keys, so a caller that guesses a {"body": ...}
+// envelope used to get a 201 with an empty run and all of its content dropped —
+// worse than the 400 it should have been. Unknown fields stay allowed, so a
+// client sending a field newer than the server is never refused for it.
+func TestIntegrationRunEmptyEnvelopeRejected(t *testing.T) {
+	cfg := noRateLimit()
+	cfg.DevInsecureBearerAuth = true
+	srv, subs := subsTestServer(t, cfg, storeOpts(), nil)
+
+	// A guessed envelope: every header field decodes to its zero value.
+	resp := do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		strings.NewReader(`{"body":{"mode":"batch","title":"guessed","prompt":"p","spans":[{"span_id":"s1","category":"reason","start_offset_ms":0,"duration_ms":5}]}}`),
+		"application/json")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("guessed envelope = %d, want 400", resp.StatusCode)
+	}
+	env := decodeError(t, resp)
+	if env.Error.Code != "validation_failed" {
+		t.Fatalf("code = %q, want validation_failed", env.Error.Code)
+	}
+	fields := map[string]bool{}
+	for _, v := range env.Error.Violations {
+		fields[v.Field] = true
+	}
+	for _, want := range []string{"title", "prompt", "spans"} {
+		if !fields[want] {
+			t.Errorf("violations name %v, want %q among them", fields, want)
+		}
+	}
+	var runs int
+	if err := subs.pool.QueryRow(context.Background(), `SELECT count(*) FROM runs`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Errorf("%d runs created; want none", runs)
+	}
+
+	// An empty object is the same failure.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		jsonReader(t, runRequest{}), "application/json")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty body = %d, want 400", resp.StatusCode)
+	}
+
+	// A valid minimal open run — title only — still creates.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs", "joe", strings.NewReader(`{"mode":"open","title":"minimal"}`), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("minimal open run = %d, want 201", resp.StatusCode)
+	}
+	open := decodeRun(t, resp)
+	if open.Title != "minimal" || open.Status != "open" {
+		t.Fatalf("open run = %+v, want title minimal and status open", open)
+	}
+
+	// A batch run with only spans, and one with only a prompt, both create.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		strings.NewReader(`{"spans":[{"span_id":"s1","category":"reason","start_offset_ms":0,"duration_ms":5}]}`),
+		"application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("spans-only batch = %d, want 201", resp.StatusCode)
+	}
+	decodeRun(t, resp)
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs", "joe", strings.NewReader(`{"mode":"open","prompt":"just a prompt"}`), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("prompt-only open = %d, want 201", resp.StatusCode)
+	}
+	decodeRun(t, resp)
+
+	// An unknown field beside a valid header is accepted, not refused.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs", "joe", strings.NewReader(`{"title":"forward compatible","some_future_field":{"x":1}}`), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("forward-compatible body = %d, want 201", resp.StatusCode)
+	}
+	decodeRun(t, resp)
+}
 
 // TestIntegrationRunRedactionRejectionNamesTheField is cairn#510: a run field the
 // redaction scanner refuses comes back as validation_failed with a violation
