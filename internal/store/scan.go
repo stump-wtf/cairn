@@ -278,6 +278,12 @@ func RejectionViolation(rej *redact.Rejection) *errs.Invalid {
 		if f.Column > 0 {
 			opts = append(opts, errs.WithExtra("column", f.Column))
 		}
+		// A mask-mode refusal is a value the scanner could not mask, so its
+		// advice differs: removing it is the only way forward, since resending
+		// it masked is exactly what just failed.
+		if rej.Unmaskable {
+			opts = append(opts, errs.WithExtra("unmaskable", true))
+		}
 		vs = append(vs, errs.Violate(rej.Field, errs.LocBody, errs.ReasonSecretDetected, opts...))
 	}
 	if len(vs) == 0 {
