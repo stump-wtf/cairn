@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -335,8 +336,12 @@ func (s *Server) handleGetSpanOutput(w http.ResponseWriter, r *http.Request) {
 // (hooks.go), which are both small, server-derived-envelope JSON payloads.
 func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxRunRequestBytes)
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		return fmt.Errorf("decode request body: %w", jsonBodyViolation(err))
+	raw, readErr := io.ReadAll(r.Body)
+	if readErr != nil {
+		return fmt.Errorf("decode request body: %w", jsonBodyViolation(readErr, raw))
+	}
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(dst); err != nil {
+		return fmt.Errorf("decode request body: %w", jsonBodyViolation(err, raw))
 	}
 	return nil
 }
