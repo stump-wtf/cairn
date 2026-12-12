@@ -458,11 +458,22 @@ func (s *Server) buildTrajectoryView(ctx context.Context, a *artifact.Artifact, 
 
 	// RUN STATS 2×2 tiles (all derived). Tokens render "—" when the client
 	// didn't report them, not a fabricated zero that reads as "no tokens used".
+	// When the header reported nothing but the turns did, the tile falls back
+	// to the per-span sum rather than claiming nothing was reported; when both
+	// are present and disagree, the title says how much the turns account for
+	// (SPEC-0004 "Derived Run Statistics": the span-token sum appears on every
+	// surface that renders the stats).
 	tokenVal := formatTokens(run.Stats.TokenCount)
 	var tokenTitle string
-	if run.Stats.TokenCount == 0 {
+	switch {
+	case run.Stats.TokenCount == 0 && run.Stats.SpanTokenCount > 0:
+		tokenVal = formatTokens(run.Stats.SpanTokenCount)
+		tokenTitle = "sum of per-turn usage; the run header reported no total"
+	case run.Stats.TokenCount == 0:
 		tokenVal = "—"
 		tokenTitle = "not reported by this client"
+	case run.Stats.SpanTokenCount > 0 && run.Stats.SpanTokenCount != run.Stats.TokenCount:
+		tokenTitle = "run total; the turns account for " + formatTokens(run.Stats.SpanTokenCount)
 	}
 	vm.Stats = []statTile{
 		{Value: formatSecondsBare(wall), Unit: "s", Label: "wall time"},

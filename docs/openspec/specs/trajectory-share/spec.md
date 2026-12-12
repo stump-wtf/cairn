@@ -315,8 +315,12 @@ Two further figures derive from the per-span usage fields (SPEC-0004
 sum** (the total of every span's `token_count`, distinct from the run header's own
 figure, so a reader can see how much of the reported total the turns account
 for) and a **mean time-to-first-token** (averaged over only the spans that
-reported a `ttft_ms`, staying 0 when none did). Both MUST appear on every
-surface that renders the run statistics.
+reported a `ttft_ms`, staying 0 when none did). Both MUST be carried by every
+surface that returns the run statistics (the REST and MCP run reads). A viewer
+MAY leave either out while no span has reported it, rather than render a
+zero that reads as a measurement; once spans report usage, the web viewer's
+tokens tile MUST account for the span-token sum, falling back to it when the
+run header reported no total.
 
 Time-by-category MUST sum each span's **self time**: its `duration_ms` minus the portion
 of its interval covered by the union of its children's intervals (children may overlap
