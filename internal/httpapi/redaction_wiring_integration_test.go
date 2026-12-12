@@ -113,7 +113,7 @@ func TestRedactionLiveAppendReportsOneRedaction(t *testing.T) {
 
 	resp, appended := postJSON(t, srv.URL+"/v1/runs/"+run.ID+"/spans", "alice", map[string]any{"spans": []spanRequest{{
 		SpanID: "a1", Category: "exec", Tool: "bash", Name: "cat .env",
-		Output: []byte("GITHUB_TOKEN=" + tok + "\n"), StartOffsetMS: 0, DurationMS: 5,
+		Output: ("GITHUB_TOKEN=" + tok + "\n"), StartOffsetMS: 0, DurationMS: 5,
 	}}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("append with a token = %d: %s; want 200", resp.StatusCode, appended)

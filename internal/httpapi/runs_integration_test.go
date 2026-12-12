@@ -35,8 +35,8 @@ func fixtureSpans(producedID string) []spanRequest {
 	arg := func(k, v string) json.RawMessage { return json.RawMessage(`{"` + k + `":"` + v + `"}`) }
 	return []spanRequest{
 		{SpanID: "s1", Category: "reason", Name: "planned the audit", StartOffsetMS: 0, DurationMS: 1000},
-		{SpanID: "s2", Category: "exec", Tool: "bash", Name: "npm ls --all", Args: arg("command", "npm ls --all"), Output: bigSpanOutput(), StartOffsetMS: 1000, DurationMS: 2000},
-		{SpanID: "s3", Category: "read", Tool: "read", Name: "package.json", Args: arg("path", "package.json"), Output: []byte("{ name: checkout-web }"), StartOffsetMS: 3000, DurationMS: 500},
+		{SpanID: "s2", Category: "exec", Tool: "bash", Name: "npm ls --all", Args: arg("command", "npm ls --all"), Output: string(bigSpanOutput()), StartOffsetMS: 1000, DurationMS: 2000},
+		{SpanID: "s3", Category: "read", Tool: "read", Name: "package.json", Args: arg("path", "package.json"), Output: "{ name: checkout-web }", StartOffsetMS: 3000, DurationMS: 500},
 		{SpanID: "s6", Category: "net", Tool: "sub-agent", Name: "advisory lookup", StartOffsetMS: 3500, DurationMS: 4000},
 		{SpanID: "s6a", ParentSpanID: "s6", Category: "net", Tool: "web_search", Name: "CVE search", Args: arg("query", "checkout CVE"), StartOffsetMS: 3600, DurationMS: 2000},
 		{SpanID: "s9", Category: "write", Tool: "write", Name: "checkout-web-audit.md", Args: arg("path", "checkout-web-audit.md"), ProducedArtifactID: producedID, StartOffsetMS: 7500, DurationMS: 1000},
@@ -518,6 +518,75 @@ func TestIntegrationRunPerSpanUsage(t *testing.T) {
 
 func intPtr(v int) *int { return &v }
 
+// TestIntegrationRunSpanOutputIsPlainText is cairn#509: REST takes a span's
+// output as plain text, exactly as MCP does. It was []byte, so JSON expected
+// base64 and a plain-text output holding a space or a colon failed the whole-body
+// decode with an opaque "body: is not valid". The alphabet-only cases matter
+// most: "OK", "test" and "done" are all valid base64, so a guess-then-fallback
+// decoder would have stored decoded junk with no error. This one does not guess.
+func TestIntegrationRunSpanOutputIsPlainText(t *testing.T) {
+	srv := testServer(t, noRateLimit(), storeOpts())
+
+	// A create whose outputs hold spaces, colons, quotes and a newline.
+	resp := do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		strings.NewReader(`{"mode":"batch","title":"plain text","prompt":"p","started_at":"2026-07-08T12:00:00Z","spans":[
+			{"span_id":"s1","category":"exec","tool":"bash","start_offset_ms":0,"duration_ms":10,
+			 "output":"ok  \tmsgbrowse\t0.4s\nsecond line: with: colons"},
+			{"span_id":"s2","category":"read","start_offset_ms":10,"duration_ms":10,"output":"OK"},
+			{"span_id":"s3","category":"read","start_offset_ms":20,"duration_ms":10,"output":"test"},
+			{"span_id":"s4","category":"read","start_offset_ms":30,"duration_ms":10,"output":"done"},
+			{"span_id":"s5","category":"write","start_offset_ms":40,"duration_ms":10,"output":"{\"key\": \"value\"}"}
+		]}`),
+		"application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create = %d, want 201", resp.StatusCode)
+	}
+	created := decodeRun(t, resp)
+	got := flattenSpans(created.Spans)
+
+	want := map[string]string{
+		"s1": "ok  \tmsgbrowse\t0.4s\nsecond line: with: colons",
+		"s2": "OK",
+		"s3": "test",
+		"s4": "done",
+		"s5": `{"key": "value"}`,
+	}
+	for id, w := range want {
+		if got[id].Output != w {
+			t.Errorf("%s output = %q, want %q byte-identical", id, got[id].Output, w)
+		}
+	}
+
+	// The same on an append, including an output over the inline threshold so it
+	// spills to a blob and still reads back byte-identical.
+	open := decodeRun(t, do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		jsonReader(t, runRequest{Mode: "open", Title: "append", StartedAt: fixedRunStart}), "application/json"))
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+open.ID+"/spans", "joe",
+		strings.NewReader(`{"spans":[
+			{"span_id":"a1","category":"exec","tool":"bash","start_offset_ms":0,"duration_ms":10,"output":"first: line\nsecond: line"},
+			{"span_id":"a2","category":"exec","tool":"bash","start_offset_ms":10,"duration_ms":10,"output":"`+strings.Repeat(`x\n`, 12*1024)+`"}
+		]}`),
+		"application/json")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("append = %d, want 200", resp.StatusCode)
+	}
+	appended := decodeRun(t, resp)
+	af := flattenSpans(appended.Spans)
+	if af["a1"].Output != "first: line\nsecond: line" {
+		t.Errorf("a1 output = %q, want the plain text kept", af["a1"].Output)
+	}
+	if af["a2"].OutputRef == nil {
+		t.Fatalf("a2 did not spill past the inline threshold: %+v", af["a2"])
+	}
+	outResp := do(t, http.MethodGet, srv.URL+"/v1/runs/"+open.ID+"/spans/a2/output", "", nil, "")
+	body, _ := io.ReadAll(outResp.Body)
+	outResp.Body.Close()
+	spilled := strings.Repeat("x\n", 12*1024)
+	if string(body) != spilled {
+		t.Errorf("spilled output = %d bytes, want %d", len(body), len(spilled))
+	}
+}
+
 // TestIntegrationRunEmptyEnvelopeRejected is cairn#513: a run body that decodes
 // to nothing meaningful is a 400 naming the missing fields, and creates no run.
 // Go's decoder ignores unknown keys, so a caller that guesses a {"body": ...}
@@ -616,7 +685,7 @@ func TestIntegrationRunRedactionRejectionNamesTheField(t *testing.T) {
 			Spans: []spanRequest{
 				{SpanID: "s1", Category: "reason", StartOffsetMS: 0, DurationMS: 10},
 				{SpanID: "s2", Category: "exec", Tool: "bash", StartOffsetMS: 10, DurationMS: 10},
-				{SpanID: "s3", Category: "read", StartOffsetMS: 20, DurationMS: 10, Output: []byte(strings.Repeat("a", 2048))},
+				{SpanID: "s3", Category: "read", StartOffsetMS: 20, DurationMS: 10, Output: strings.Repeat("a", 2048)},
 			}}),
 		"application/json")
 	if resp.StatusCode != http.StatusBadRequest {

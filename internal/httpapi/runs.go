@@ -75,8 +75,12 @@ type appendSpansRequest struct {
 
 // spanRequest is one ingested span. depth and seq are NOT client-supplied — the
 // service derives them from the parent chain and sibling order. output carries
-// the raw bytes (base64 in JSON); the service inlines a small one or spills a
-// large one to a content-addressed blob.
+// the span's content as PLAIN TEXT, the same encoding the MCP surface takes, so
+// a REST client and an MCP agent send a span identically. It was []byte, which
+// made JSON expect base64 and turned a plain-text output with a space or a colon
+// into a whole-body decode failure; []byte also inferred as an array of 0-255
+// integers wherever a schema was derived from it. The service inlines a small
+// output or spills a large one to a content-addressed blob.
 type spanRequest struct {
 	SpanID             string          `json:"span_id"`
 	ParentSpanID       string          `json:"parent_span_id,omitempty"`
@@ -84,7 +88,7 @@ type spanRequest struct {
 	Name               string          `json:"name,omitempty"`
 	Tool               string          `json:"tool,omitempty"`
 	Args               json.RawMessage `json:"args,omitempty"`
-	Output             []byte          `json:"output,omitempty"`
+	Output             string          `json:"output,omitempty"`
 	OutputTruncated    bool            `json:"output_truncated,omitempty"`
 	StartOffsetMS      int             `json:"start_offset_ms"`
 	DurationMS         int             `json:"duration_ms"`
@@ -411,13 +415,15 @@ func toSpanInputs(reqs []spanRequest) []trajectory.SpanInput {
 	out := make([]trajectory.SpanInput, 0, len(reqs))
 	for _, sp := range reqs {
 		out = append(out, trajectory.SpanInput{
-			SpanID:             sp.SpanID,
-			ParentSpanID:       sp.ParentSpanID,
-			Category:           trajectory.Category(sp.Category),
-			Name:               sp.Name,
-			Tool:               sp.Tool,
-			Args:               sp.Args,
-			Output:             sp.Output,
+			SpanID:       sp.SpanID,
+			ParentSpanID: sp.ParentSpanID,
+			Category:     trajectory.Category(sp.Category),
+			Name:         sp.Name,
+			Tool:         sp.Tool,
+			Args:         sp.Args,
+			// The client sends text; the service stores bytes. Converting here
+			// keeps the wire shape a plain string on both surfaces.
+			Output:             []byte(sp.Output),
 			OutputTruncated:    sp.OutputTruncated,
 			StartOffsetMS:      sp.StartOffsetMS,
 			DurationMS:         sp.DurationMS,

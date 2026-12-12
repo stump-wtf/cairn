@@ -32,15 +32,15 @@ func auditSpans(producedID string) []spanRequest {
 	arg := func(k, v string) json.RawMessage { return json.RawMessage(`{"` + k + `":"` + v + `"}`) }
 	return []spanRequest{
 		{SpanID: "s1", Category: "reason", Name: "planned the audit", StartOffsetMS: 0, DurationMS: 2200},
-		{SpanID: "s2", Category: "exec", Tool: "bash", Name: "npm ls --all", Args: arg("command", "npm ls --all"), Output: bigSpanOutput(), StartOffsetMS: 2223, DurationMS: 2900},
-		{SpanID: "s3", Category: "read", Tool: "read", Name: "package.json", Args: arg("path", "package.json"), Output: []byte("{ \"name\": \"checkout-web\" }"), StartOffsetMS: 5130, DurationMS: 1400},
+		{SpanID: "s2", Category: "exec", Tool: "bash", Name: "npm ls --all", Args: arg("command", "npm ls --all"), Output: string(bigSpanOutput()), StartOffsetMS: 2223, DurationMS: 2900},
+		{SpanID: "s3", Category: "read", Tool: "read", Name: "package.json", Args: arg("path", "package.json"), Output: "{ \"name\": \"checkout-web\" }", StartOffsetMS: 5130, DurationMS: 1400},
 		{SpanID: "s4", Category: "reason", Name: "reviewed dependency tree", StartOffsetMS: 6498, DurationMS: 2700},
-		{SpanID: "s5", Category: "exec", Tool: "grep", Name: "grep -r checkout", Args: arg("pattern", "checkout"), Output: []byte("src/checkout.ts:42\nsrc/pay.ts:19"), StartOffsetMS: 9234, DurationMS: 1400},
+		{SpanID: "s5", Category: "exec", Tool: "grep", Name: "grep -r checkout", Args: arg("pattern", "checkout"), Output: "src/checkout.ts:42\nsrc/pay.ts:19", StartOffsetMS: 9234, DurationMS: 1400},
 		{SpanID: "s6", Category: "net", Tool: "sub-agent", Name: "advisory lookup", StartOffsetMS: 10602, DurationMS: 10600},
-		{SpanID: "s6a", ParentSpanID: "s6", Category: "net", Tool: "web_search", Name: "CVE search", Args: arg("query", "checkout CVE"), Output: []byte("3 advisories"), StartOffsetMS: 10944, DurationMS: 3800},
-		{SpanID: "s6b", ParentSpanID: "s6", Category: "net", Tool: "web_fetch", Name: "fetch advisory", Args: arg("url", "https://cve.example/CVE-1"), Output: []byte("CVSS 9.1 · critical."), StartOffsetMS: 14877, DurationMS: 3900},
+		{SpanID: "s6a", ParentSpanID: "s6", Category: "net", Tool: "web_search", Name: "CVE search", Args: arg("query", "checkout CVE"), Output: "3 advisories", StartOffsetMS: 10944, DurationMS: 3800},
+		{SpanID: "s6b", ParentSpanID: "s6", Category: "net", Tool: "web_fetch", Name: "fetch advisory", Args: arg("url", "https://cve.example/CVE-1"), Output: "CVSS 9.1 · critical.", StartOffsetMS: 14877, DurationMS: 3900},
 		{SpanID: "s6c", ParentSpanID: "s6", Category: "reason", Name: "weighed severity", StartOffsetMS: 18981, DurationMS: 2200},
-		{SpanID: "s7", Category: "read", Tool: "read", Name: "package-lock.json", Args: arg("path", "package-lock.json"), Output: []byte("resolved 0.9.4"), StartOffsetMS: 21375, DurationMS: 1200},
+		{SpanID: "s7", Category: "read", Tool: "read", Name: "package-lock.json", Args: arg("path", "package-lock.json"), Output: "resolved 0.9.4", StartOffsetMS: 21375, DurationMS: 1200},
 		{SpanID: "s8", Category: "reason", Name: "composed the report", StartOffsetMS: 22572, DurationMS: 6100},
 		{SpanID: "s9", Category: "write", Tool: "write", Name: "checkout-web-audit.md", Args: arg("path", "checkout-web-audit.md"), ProducedArtifactID: producedID, StartOffsetMS: 28728, DurationMS: 2700},
 		{SpanID: "s10", Category: "reason", Name: "final summary", StartOffsetMS: 31464, DurationMS: 2700},
@@ -414,7 +414,7 @@ func TestIntegrationTrajectoryRendersArgsAndEmptySpans(t *testing.T) {
 				// A span WITH output must not get the empty state.
 				{SpanID: "p4", Category: "testing", Tool: "bash", Name: "go test ./...",
 					Args:   json.RawMessage(`{"command":"go test ./..."}`),
-					Output: []byte("ok  	msgbrowse	0.4s"), StartOffsetMS: 210000, DurationMS: 90000},
+					Output: "ok  	msgbrowse	0.4s", StartOffsetMS: 210000, DurationMS: 90000},
 			}}),
 		"application/json")
 	if resp.StatusCode != http.StatusCreated {

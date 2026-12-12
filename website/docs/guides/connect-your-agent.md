@@ -380,9 +380,9 @@ Create the artifact first, then send the span with its id. In this two-span exam
   batch fails validation, so create the artifact before you append the span.
 - The value can be the bare id or the `mcp://cairn/<id>` handle.
 - The field is the same on `run_create`, `run_append_spans`, `POST /v1/runs`, and
-  `POST /v1/runs/<id>/spans`. The example is the MCP shape; over REST, `output` is
-  base64-encoded. When you read the run back, each linked span lists its artifacts in
-  `produced_artifact_ids`, an array.
+  `POST /v1/runs/<id>/spans`. The example is the MCP shape, and `output` is plain text
+  on every one of them. When you read the run back, each linked span lists its artifacts
+  in `produced_artifact_ids`, an array.
 
 ## A2UI views
 

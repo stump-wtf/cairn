@@ -1405,32 +1405,29 @@ Send spans as a flat list; nesting is expressed through ` + "`parent_span_id`" +
 // --- run_create / run_append_spans ------------------------------------------------
 
 // mcpRunSpanInput mirrors [spanRequest], but is shaped for the AGENT rather
-// than for wire-symmetry with REST. Two fields differ, both because a
-// []byte-backed Go type infers as a JSON *array of 0-255 integers*:
+// than for wire-symmetry with REST. One field differs, because a []byte-backed
+// Go type infers as a JSON *array of 0-255 integers*:
 //
 //   - Args is `any` (not json.RawMessage), the same substitution
 //     [mcpAnchorInput] makes for its anchor_ref, so it surfaces as an embedded
 //     JSON object rather than a byte array.
-//   - Output is `string` (not []byte), carrying the span's content as PLAIN
-//     UTF-8 TEXT.
 //
 // Output was []byte until it was tested end-to-end over a real MCP session,
 // which showed the field was effectively unusable. The inferred schema was
 // `{"type":["null","array"],"items":{"type":"integer","minimum":0,"maximum":255}}`,
-// so the base64 string REST accepts was REJECTED by schema validation, and the
+// so the base64 string REST accepted was REJECTED by schema validation, and the
 // only accepted encoding was a JSON array of byte integers — roughly 4-6x the
 // bytes, for text an agent already holds as a string. Any agent reading that
 // schema would reasonably skip the field, which is part of why runs arrived
 // with no output at all. The comment this replaces claimed REST and MCP shared
 // "the identical wire contract"; they did not.
 //
-// This deliberately breaks wire symmetry with REST, and that is the point: MCP
-// is the surface agents write to and must be shaped for them, while REST serves
-// humans and deterministic clients and keeps []byte/base64. ADR-0003's parity
-// is about CAPABILITY — every surface can do the same things — not about
-// byte-identical encodings (SPEC-0007 REQ "Agent-Shaped Tool Schemas").
-// Non-UTF-8 output is the one thing this cannot carry; a span whose output is
-// genuinely binary belongs on the REST ingest.
+// Output is `string` here, carrying the span's content as PLAIN UTF-8 TEXT, and
+// [spanRequest] now takes the same shape, so a REST client and an MCP agent send
+// a span identically. ADR-0003's parity is about CAPABILITY — every surface can
+// do the same things — not about byte-identical encodings (SPEC-0007 REQ
+// "Agent-Shaped Tool Schemas"); here making them identical cost nothing and
+// removed a whole class of opaque whole-body decode failures.
 //
 // Every field carries a `jsonschema` description. That is not decoration: an
 // agent only ever sees this schema, and with bare types it has no way to know
