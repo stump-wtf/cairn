@@ -443,9 +443,12 @@ func printRunSummary(streams IOStreams, run *cliclient.Run) {
 	if strings.TrimSpace(label) == "" {
 		label = run.ID
 	}
+	// The bare id is printed because the next command in the recipe (`run
+	// append`, `run close`) takes it, and the URL only carries it embedded.
 	fmt.Fprintf(streams.Out, "%s · %s · %d spans · %d tool calls · %s · ⧗ expires %s\n",
 		label, run.Status, run.Stats.SpanCount, run.Stats.ToolCallCount,
 		formatRunTokens(run), formatTTL(run.ExpiresAt))
+	fmt.Fprintf(streams.Out, "  id %s\n", run.ID)
 	if cats := runCategoryLine(run.Stats.TimeByCategoryMS); cats != "" {
 		fmt.Fprintf(streams.Out, "  %s\n", cats)
 	}
