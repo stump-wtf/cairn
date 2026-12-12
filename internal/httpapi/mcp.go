@@ -1391,7 +1391,7 @@ A category outside both is accepted and rendered with a color hashed from its na
 
 **Fill in the run header.** ` + "`title`" + ` (short and specific), ` + "`prompt`" + ` (the human's originating request — it becomes the opening turn), ` + "`model`" + `, and ` + "`token_count`" + ` — the run total. When every span carries its own ` + "`token_count`" + `, send the sum of those as the header figure so the run stat and the turns agree; the viewer shows both and a reader can see how much of the total the turns account for.
 
-Send spans as a flat list; nesting is expressed through ` + "`parent_span_id`" + `, never by nesting the JSON.`
+Send spans as a flat list; nesting is expressed through ` + "`parent_span_id`" + `, never by nesting the JSON. Send them **in the order they started**: siblings are listed in the order you post them, and a later append continues the sequence their parent already has, so posting a batch out of order yields a timeline whose sibling order does not match. ` + "`start_offset_ms`" + ` positions the bars on the waterfall; it does not sort them.`
 
 	return &mcp.GetPromptResult{
 		Description: "Guidance for capturing an agent run as a well-formed Cairn trace.",
@@ -1590,7 +1590,7 @@ type mcpRunCreateInput struct {
 	Model      string            `json:"model,omitempty" jsonschema:"Model identifier that produced the run, e.g. 'claude-opus-5'. Shown in the trace header."`
 	TokenCount int64             `json:"token_count,omitempty" jsonschema:"Total tokens the run consumed. Shown as a run stat; when every span carries its own token_count, send the sum of those so the header and the turns agree."`
 	StartedAt  time.Time         `json:"started_at,omitempty" jsonschema:"RFC 3339 timestamp for the start of the run. Every span's start_offset_ms is measured from here. Defaults to now."`
-	Spans      []mcpRunSpanInput `json:"spans,omitempty" jsonschema:"The run's spans, as a flat list; nesting is expressed through parent_span_id, not by nesting the JSON. Order does not matter — the viewer orders by start_offset_ms."`
+	Spans      []mcpRunSpanInput `json:"spans,omitempty" jsonschema:"The run's spans, as a flat list; nesting is expressed through parent_span_id, not by nesting the JSON. Send them in the order they started: siblings keep the order they are posted in, and a later append continues their parent's sequence. start_offset_ms only positions the bars on the waterfall."`
 }
 
 // mcpCreateRun is the run_create tool handler (SPEC-0007 REQ "Create & Push",
@@ -1670,7 +1670,7 @@ func (s *Server) mcpCreateRun(ctx context.Context, req *mcp.CallToolRequest, in 
 type mcpRunAppendInput struct {
 	// ID is the run's public id, or an mcp://cairn/run/<id> handle.
 	ID    string            `json:"id" jsonschema:"The run's public id, or its mcp://cairn/run/<id> handle."`
-	Spans []mcpRunSpanInput `json:"spans" jsonschema:"Spans to append. Re-posting a span_id already in the run is an idempotent no-op, so a retry after a failed call is safe."`
+	Spans []mcpRunSpanInput `json:"spans" jsonschema:"Spans to append. Send them in the order they started: siblings keep the order they are posted in, continuing the sequence their parent already has. Re-posting a span_id already in the run is an idempotent no-op, so a retry after a failed call is safe."`
 }
 
 // mcpAppendRunSpans is the run_append_spans tool handler (SPEC-0007 REQ
