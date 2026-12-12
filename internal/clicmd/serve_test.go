@@ -16,7 +16,8 @@ import (
 // the two commands that make the CLI a complete cairn surface without an MCP
 // server wired into anything, and `comments` is the read half `comment` never
 // had (cairn#494). `search` is the operator's index rebuild
-// (SPEC-0022 REQ-11); its query half is the follow-up story.
+// (SPEC-0022 REQ-11); its query half is the follow-up story. `run` is the run
+// lifecycle a captured agent trace goes through (cairn#507).
 func TestRootCommandTreeAfterOneBinary(t *testing.T) {
 	var buf bytes.Buffer
 	root := NewRootCmd(IOStreams{In: &buf, Out: &buf, ErrOut: &buf}, "")
@@ -26,13 +27,13 @@ func TestRootCommandTreeAfterOneBinary(t *testing.T) {
 		got[c.Name()] = true
 	}
 
-	for _, name := range []string{"add", "comment", "comments", "login", "logout", "read", "search", "whoami", "serve"} {
+	for _, name := range []string{"add", "comment", "comments", "login", "logout", "read", "run", "search", "whoami", "serve"} {
 		if !got[name] {
 			t.Errorf("root command tree lost %q after the one-binary fold (ADR-0031)", name)
 		}
 	}
-	if len(got) != 9 {
-		t.Errorf("root command tree has %d subcommands (%v), want exactly add, comment, comments, login, logout, read, search, whoami, serve", len(got), got)
+	if len(got) != 10 {
+		t.Errorf("root command tree has %d subcommands (%v), want exactly add, comment, comments, login, logout, read, run, search, whoami, serve", len(got), got)
 	}
 }
 
