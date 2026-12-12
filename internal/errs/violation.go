@@ -398,6 +398,9 @@ func message(v Violation, h msgHints) string {
 		if len(at) > 0 {
 			where = " (" + strings.Join(at, ", ") + ")"
 		}
+		if isUnmaskable(v) {
+			return "a credential was detected that could not be masked" + where + "; remove it"
+		}
 		return "a credential was detected" + where + "; remove it or resend with --redact=mask"
 	default:
 		return MessageInvalid
@@ -413,6 +416,19 @@ func limitText(limit any, unit string) string {
 		return s
 	}
 	return s + " " + unit
+}
+
+// isUnmaskable reports whether a secret_detected violation came from a field the
+// scanner could not mask, so its advice is to remove the value rather than to
+// resend it masked. The flag rides in Extra because VE-2's closed registry has
+// no reason of its own for it.
+func isUnmaskable(v Violation) bool {
+	u, ok := v.Extra["unmaskable"]
+	if !ok {
+		return false
+	}
+	b, _ := u.(bool)
+	return b
 }
 
 // truncateUTF8 cuts s to at most n bytes without splitting a rune. Only the

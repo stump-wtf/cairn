@@ -2,11 +2,13 @@ package trajectory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/stump-wtf/cairn/internal/errs"
 	"github.com/stump-wtf/cairn/internal/metrics"
 	"github.com/stump-wtf/cairn/internal/redact"
+	"github.com/stump-wtf/cairn/internal/store"
 )
 
 // Trace Redaction
@@ -123,7 +125,7 @@ func (s *Service) scanSpans(ctx context.Context, spans []SpanInput) ([]SpanInput
 			args, o, err := s.scanner.JSON(ctx, field, sp.Args, redact.ModeMask)
 			s.metrics.ObserveRedaction(metrics.SurfaceRun, o, err)
 			if err != nil {
-				return nil, runScan{}, err
+				return nil, runScan{}, scanErr(field, err)
 			}
 			total.add(field, len(sp.Args), o)
 			sp.Args = args
@@ -173,8 +175,24 @@ func (s *Service) scanField(ctx context.Context, field, in string, total *runSca
 	out, o, err := s.scanner.Text(ctx, field, in, redact.ModeMask)
 	s.metrics.ObserveRedaction(metrics.SurfaceRun, o, err)
 	if err != nil {
-		return "", err
+		return "", scanErr(field, err)
 	}
 	total.add(field, len(in), o)
 	return out, nil
+}
+
+// scanErr turns a scanner rejection into the SPEC-0019 violations the transports
+// render, so a refused run field names itself (spans[3].output) instead of
+// collapsing into the generic violation. It reuses the store's conversion, the
+// one every artifact create already goes through, so a run and an artifact
+// reject identically. Any other error is a failed scan and stays internal.
+//
+// Governing: ADR-0023, SPEC-0017 RD-11; ADR-0025, SPEC-0019 VE-1, VE-2, VE-6
+func scanErr(field string, err error) error {
+	var rej *redact.Rejection
+	if !errors.As(err, &rej) {
+		return fmt.Errorf("scan %s: %w", field, err)
+	}
+	rej.Field = field
+	return store.RejectionViolation(rej)
 }
