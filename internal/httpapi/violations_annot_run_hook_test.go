@@ -361,7 +361,7 @@ func TestIntegrationViolationRuns(t *testing.T) {
 	}
 
 	resp := do(t, http.MethodPost, srv.URL+"/v1/runs", "alice",
-		jsonReader(t, runRequest{Mode: "open", StartedAt: fixedRunStart, Spans: []spanRequest{{SpanID: "s1", Category: "reason"}}}), "application/json")
+		jsonReader(t, runRequest{Mode: "open", Title: "violation runs", StartedAt: fixedRunStart, Spans: []spanRequest{{SpanID: "s1", Category: "reason"}}}), "application/json")
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("open run: status %d", resp.StatusCode)
 	}

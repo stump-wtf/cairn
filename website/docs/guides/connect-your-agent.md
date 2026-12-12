@@ -324,6 +324,11 @@ sub-agent, and an `output`. **Always send `output`**: the reasoning text, or the
 result. It's what a reader sees when they expand the span, and a span without it shows
 up as an empty row. Send it as plain text, without truncating or base64-encoding it.
 
+Send the spans **in the order they started**. Siblings are listed in the order you post
+them, and a later append continues the sequence their parent already has, so a batch
+posted out of order gives a timeline whose sibling order does not match.
+`start_offset_ms` positions the bars on the waterfall; it does not sort them.
+
 A span can also carry two usage figures read from your harness's transcript:
 `token_count`, the tokens that turn consumed, and `ttft_ms`, the milliseconds from the
 span's start to its first generated token. Leave either out when you don't have it. A

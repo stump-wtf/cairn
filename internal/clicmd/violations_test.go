@@ -171,7 +171,7 @@ func TestOldServerShowsTopLevelMessage(t *testing.T) {
 			if vs != nil {
 				msg = "summary from the server"
 			}
-			if want := "cairn: usage: " + msg + "\n"; stderr != want {
+			if want := "cairn: validation: " + msg + "\n"; stderr != want {
 				t.Errorf("stderr = %q, want %q", stderr, want)
 			}
 			if code != int(cliexit.Usage) {

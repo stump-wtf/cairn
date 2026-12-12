@@ -159,6 +159,45 @@ func TestSpanOutputCapNamesEveryOversizeSpan(t *testing.T) {
 	}
 }
 
+// seq is arrival order per parent, not start_offset_ms order (cairn#514): the
+// schema, the run_capture prompt and the agent guide all say to send spans in the
+// order they started, and this is the rule that makes that statement true. A
+// batch posted out of timeline order keeps its posted order among siblings, and a
+// later append continues the sequence its parent already has.
+func TestPrepareSpansSeqIsArrivalOrder(t *testing.T) {
+	prepared, err := prepareSpans(map[string]int{}, map[string]int{}, map[string]bool{}, []SpanInput{
+		{SpanID: "late", ParentSpanID: "", Category: CategoryExec, StartOffsetMS: 9000, DurationMS: 100},
+		{SpanID: "early", ParentSpanID: "", Category: CategoryExec, StartOffsetMS: 0, DurationMS: 100},
+		{SpanID: "mid", ParentSpanID: "", Category: CategoryExec, StartOffsetMS: 4000, DurationMS: 100},
+		{SpanID: "child-b", ParentSpanID: "early", Category: CategoryRead, StartOffsetMS: 10, DurationMS: 10},
+		{SpanID: "child-a", ParentSpanID: "early", Category: CategoryRead, StartOffsetMS: 5, DurationMS: 10},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, p := range prepared {
+		got[p.in.SpanID] = p.seq
+	}
+	for id, want := range map[string]int{"late": 0, "early": 1, "mid": 2, "child-b": 0, "child-a": 1} {
+		if got[id] != want {
+			t.Errorf("%s seq = %d, want %d", id, got[id], want)
+		}
+	}
+
+	// A later append continues the parent's sequence rather than restarting it.
+	existingChildCount := map[string]int{"early": 2}
+	appended, err := prepareSpans(map[string]int{"early": 1}, existingChildCount, map[string]bool{"early": true}, []SpanInput{
+		{SpanID: "child-c", ParentSpanID: "early", Category: CategoryRead, StartOffsetMS: 20, DurationMS: 10},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if appended[0].seq != 2 {
+		t.Errorf("appended child seq = %d, want 2 (continuing the parent's existing 2 children)", appended[0].seq)
+	}
+}
+
 // A scanner refusal on a run field carries SPEC-0019 violations naming that
 // field, instead of collapsing into the generic violation (SPEC-0019 VE-6).
 // Three refusals, three reasons: a secret the scanner masked-and-still-found,

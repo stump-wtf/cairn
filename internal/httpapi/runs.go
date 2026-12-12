@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -206,6 +207,10 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err, nil)
 		return
 	}
+	if err := checkRunContent(req.Mode, req.Title, req.Prompt, len(req.Spans)); err != nil {
+		s.writeError(w, r, err, nil)
+		return
+	}
 	var (
 		run *trajectory.Run
 		err error
@@ -361,6 +366,45 @@ func checkRunMode(mode string) error {
 	}
 	return errs.Violate("mode", errs.LocBody, errs.ReasonUnknownValue, errs.WithValue(mode),
 		errs.WithLimit(`"batch" or "open"`, ""))
+}
+
+// checkRunContent refuses a run body that decoded to nothing meaningful. Go's
+// JSON decoder ignores unknown keys, so a caller that guesses an envelope —
+// {"body": {...run...}} — decodes every header field to its zero value and used
+// to get a 201 with an empty run and all of its content silently dropped, which
+// is worse than the 400 it should have been.
+//
+// The requirement follows the ingest shape: a batch run is complete on creation,
+// so it needs a title, a prompt or at least one span; an open run is a header
+// now and spans later, so it needs a title or a prompt. Unknown fields are not
+// rejected — that would refuse any client sending a field newer than the server
+// — only the absence of everything this shape needs.
+//
+// Governing: ADR-0025, SPEC-0019 VE-1, VE-4
+func checkRunContent(mode, title, prompt string, spanCount int) error {
+	hasTitle, hasPrompt := strings.TrimSpace(title) != "", strings.TrimSpace(prompt) != ""
+	if mode == "open" {
+		if !hasTitle && !hasPrompt {
+			return errs.Join(
+				errs.Violate("title", errs.LocBody, errs.ReasonRequired,
+					errs.WithExpect("a title or a prompt on an open run")),
+				errs.Violate("prompt", errs.LocBody, errs.ReasonRequired,
+					errs.WithExpect("a title or a prompt on an open run")),
+			)
+		}
+		return nil
+	}
+	if !hasTitle && !hasPrompt && spanCount == 0 {
+		return errs.Join(
+			errs.Violate("title", errs.LocBody, errs.ReasonRequired,
+				errs.WithExpect("a title, a prompt, or at least one span on a batch run")),
+			errs.Violate("prompt", errs.LocBody, errs.ReasonRequired,
+				errs.WithExpect("a title, a prompt, or at least one span on a batch run")),
+			errs.Violate("spans", errs.LocBody, errs.ReasonRequired,
+				errs.WithExpect("a title, a prompt, or at least one span on a batch run")),
+		)
+	}
+	return nil
 }
 
 // toSpanInputs converts the wire spans to the service's SpanInput values.

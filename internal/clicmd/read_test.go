@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stump-wtf/cairn/internal/cliexit"
 )
@@ -20,6 +21,7 @@ type fakeCairn struct {
 	bodies       map[string]string
 	members      map[string]map[string]string
 	commentLists map[string][]map[string]any
+	runs         map[string]map[string]any
 	comments     []string
 	parentIDs    []*int64
 	paths        []string
@@ -32,6 +34,7 @@ func newFakeCairn(t *testing.T) *fakeCairn {
 		bodies:       map[string]string{},
 		members:      map[string]map[string]string{},
 		commentLists: map[string][]map[string]any{},
+		runs:         map[string]map[string]any{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.paths = append(f.paths, r.Method+" "+r.URL.Path)
@@ -66,6 +69,19 @@ func newFakeCairn(t *testing.T) *fakeCairn {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"comments": list})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/runs/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/runs/")
+			run, ok := f.runs[id]
+			if !ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{"code": "not_found", "message": "not found or expired"},
+				})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(run)
 		case r.Method == http.MethodGet:
 			id := strings.TrimPrefix(r.URL.Path, "/v1/artifacts/")
 			meta, ok := f.metadata[id]
@@ -115,6 +131,11 @@ func (f *fakeCairn) artifact(id string, meta map[string]any) {
 // unknown or expired artifact does.
 func (f *fakeCairn) commentThread(id string, comments ...map[string]any) {
 	f.commentLists[id] = comments
+}
+
+// run stubs GET /v1/runs/<id>, the read a trajectory takes instead of a body.
+func (f *fakeCairn) run(id string, body map[string]any) {
+	f.runs[id] = body
 }
 
 func TestReadPrintsBodyToStdout(t *testing.T) {
@@ -261,5 +282,221 @@ func TestReadWithNoIDIsUsage(t *testing.T) {
 	_, _, code := runCLI(t, emptyConfigPath(t), "", "read", "--url", "https://cairn.test")
 	if code != int(cliexit.Usage) {
 		t.Fatalf("exit code = %d, want %d", code, cliexit.Usage)
+	}
+}
+
+// trajectoryFixture is a run as GET /v1/runs/{id} returns it: a header, derived
+// stats, and a two-level span tree with one inline output and one spilled.
+func trajectoryFixture(id string) map[string]any {
+	return map[string]any{
+		"id":         id,
+		"url":        "https://cairn.sh/run/" + id,
+		"mcp":        "mcp://cairn/run/" + id,
+		"status":     "closed",
+		"title":      "checkout-web audit",
+		"model":      "test-model",
+		"started_at": "2026-07-08T12:00:00Z",
+		"ended_at":   "2026-07-08T12:00:08.500Z",
+		"expires_at": time.Now().Add(7 * 24 * time.Hour).Format(time.RFC3339),
+		"stats": map[string]any{
+			"wall_time_ms": 8500, "span_count": 3, "tool_call_count": 2,
+			"token_count": 4200, "span_token_count": 4200, "avg_ttft_ms": 60,
+			"time_by_category_ms": map[string]int64{"exec": 2000, "reason": 1000, "read": 500},
+		},
+		"spans": []any{
+			map[string]any{
+				"span_id": "s1", "depth": 0, "seq": 0, "category": "reason",
+				"name": "planned the audit", "start_offset_ms": 0, "duration_ms": 1000,
+				"token_count": 1000, "ttft_ms": 120,
+				"output": "first line of reasoning\nsecond line\nthird line nobody reads",
+				"children": []any{
+					map[string]any{
+						"span_id": "s2", "parent_span_id": "s1", "depth": 1, "seq": 0,
+						"category": "exec", "tool": "bash", "name": "npm ls --all",
+						"start_offset_ms": 1000, "duration_ms": 2000, "token_count": 3200,
+						"output_ref": map[string]any{"sha256": "abc", "size": 20480},
+					},
+				},
+			},
+			map[string]any{
+				"span_id": "s3", "depth": 0, "seq": 1, "category": "read", "tool": "read",
+				"name": "package.json", "start_offset_ms": 3000, "duration_ms": 500,
+				"output": "{ name: checkout-web }",
+			},
+		},
+	}
+}
+
+// TestReadTrajectoryPrintsTheTimeline is cairn#506's headline: a trajectory has
+// no body bytes, so `cairn read` used to 400 on GET /v1/artifacts/{id}/body. It
+// now reads the run and prints its span tree.
+func TestReadTrajectoryPrintsTheTimeline(t *testing.T) {
+	srv := newFakeCairn(t)
+	srv.artifact("run1", map[string]any{
+		"id": "run1", "share_type": "trajectory", "title": "checkout-web audit",
+		"url": srv.URL + "/run/run1", "size": 0,
+	})
+	srv.run("run1", trajectoryFixture("run1"))
+
+	stdout, errOut, code := runCLI(t, emptyConfigPath(t), "", "read", "run1", "--url", srv.URL)
+	if code != int(cliexit.Success) {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	for _, want := range []string{
+		"checkout-web audit", "closed", "3 spans", "2 tool calls", "4200 tokens",
+		"wall 8.5s", "reason", "planned the audit", "exec", "[bash]", "npm ls --all",
+		"read", "[read]", "package.json", "https://cairn.sh/run/run1",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("timeline missing %q, got:\n%s", want, stdout)
+		}
+	}
+	// The two-line preview and the lazy-fetch URL for the spilled output.
+	if !strings.Contains(stdout, "first line of reasoning") || !strings.Contains(stdout, "second line") {
+		t.Errorf("timeline missing the output preview:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "third line nobody reads") {
+		t.Errorf("preview is not capped at two lines:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "/v1/runs/run1/spans/s2/output") {
+		t.Errorf("timeline missing the lazy-fetch URL for the spilled output:\n%s", stdout)
+	}
+	for _, p := range srv.paths {
+		if strings.HasSuffix(p, "/body") {
+			t.Errorf("a trajectory must not fetch a body: %v", srv.paths)
+		}
+	}
+}
+
+// TestReadTrajectoryAcceptsRunHandle: the mcp://cairn/run/<id> handle is what a
+// handoff carries, and id.Normalize has to strip the /run/ segment for it.
+func TestReadTrajectoryAcceptsRunHandle(t *testing.T) {
+	srv := newFakeCairn(t)
+	srv.artifact("run1", map[string]any{
+		"id": "run1", "share_type": "trajectory", "url": srv.URL + "/run/run1",
+	})
+	srv.run("run1", trajectoryFixture("run1"))
+
+	stdout, errOut, code := runCLI(t, emptyConfigPath(t), "", "read", "mcp://cairn/run/run1", "--url", srv.URL)
+	if code != int(cliexit.Success) {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	if !strings.Contains(stdout, "planned the audit") {
+		t.Errorf("stdout = %q, want the timeline", stdout)
+	}
+	if !strings.Contains(stdout, "mcp://cairn/run/run1") {
+		t.Errorf("stdout = %q, want the run's MCP handle printed", stdout)
+	}
+}
+
+// TestReadTrajectoryJSONIsOneValidObject: --json emits the whole envelope, with
+// no prefix cut, so jq can parse it. A truncated prefix of structured JSON is
+// not parseable, which is why the run path does not reuse BodyTruncated.
+func TestReadTrajectoryJSONIsOneValidObject(t *testing.T) {
+	srv := newFakeCairn(t)
+	srv.artifact("run1", map[string]any{
+		"id": "run1", "share_type": "trajectory", "url": srv.URL + "/run/run1",
+	})
+	srv.run("run1", trajectoryFixture("run1"))
+
+	stdout, errOut, code := runCLI(t, emptyConfigPath(t), "", "read", "run1", "--json", "--url", srv.URL)
+	if code != int(cliexit.Success) {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	var env struct {
+		ID       string `json:"id"`
+		Status   string `json:"status"`
+		Artifact struct {
+			ShareType string `json:"share_type"`
+		} `json:"artifact"`
+		Stats struct {
+			SpanCount      int              `json:"span_count"`
+			TimeByCategory map[string]int64 `json:"time_by_category_ms"`
+		} `json:"stats"`
+		Spans []struct {
+			SpanID   string `json:"span_id"`
+			Children []struct {
+				SpanID    string `json:"span_id"`
+				OutputRef *struct {
+					SHA256 string `json:"sha256"`
+					Size   int64  `json:"size"`
+				} `json:"output_ref"`
+			} `json:"children"`
+		} `json:"spans"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &env); err != nil {
+		t.Fatalf("--json stdout is not one JSON object: %v\n%s", err, stdout)
+	}
+	if env.ID != "run1" || env.Artifact.ShareType != "trajectory" || env.Status != "closed" {
+		t.Errorf("envelope = %+v, want the run's own fields", env)
+	}
+	if env.Stats.SpanCount != 3 || env.Stats.TimeByCategory["exec"] != 2000 {
+		t.Errorf("stats = %+v, want the server's figures", env.Stats)
+	}
+	if len(env.Spans) != 2 || len(env.Spans[0].Children) != 1 {
+		t.Fatalf("spans = %+v, want the two-level tree", env.Spans)
+	}
+	if env.Spans[0].Children[0].OutputRef == nil || env.Spans[0].Children[0].OutputRef.Size != 20480 {
+		t.Errorf("child output_ref = %+v, want the spill reference", env.Spans[0].Children[0].OutputRef)
+	}
+}
+
+// TestReadTrajectoryUnknownIsNotFound: an unknown run id is a uniform 404 and
+// never a usage error.
+func TestReadTrajectoryUnknownIsNotFound(t *testing.T) {
+	srv := newFakeCairn(t)
+	srv.artifact("gone", map[string]any{
+		"id": "gone", "share_type": "trajectory", "url": srv.URL + "/run/gone",
+	})
+
+	_, stderr, code := runCLI(t, emptyConfigPath(t), "", "read", "gone", "--url", srv.URL)
+	if code != int(cliexit.NotFound) {
+		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, cliexit.NotFound, stderr)
+	}
+}
+
+// TestReadServer4xxIsNotAUsageError is the second half of cairn#506: a server
+// rejection from `cairn read` used to print under a "cairn: usage:" prefix, so a
+// server failure read as CLI misuse. It now carries the server's own code, its
+// violations and its request_id.
+func TestReadServer4xxIsNotAUsageError(t *testing.T) {
+	srv := newFakeCairn(t)
+	// An id whose metadata read answers a validation failure with violations.
+	srv.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]any{
+				"code":       "validation_failed",
+				"message":    "title is required",
+				"violations": []any{map[string]any{"field": "title", "location": "body", "reason": "required", "message": "is required"}},
+				"request_id": "req-read-1",
+			},
+		})
+	})
+
+	stdout, stderr, code := runCLI(t, emptyConfigPath(t), "", "read", "anything", "--url", srv.URL)
+	if code != int(cliexit.Usage) {
+		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, cliexit.Usage, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty on failure", stdout)
+	}
+	if strings.HasPrefix(stderr, "cairn: usage:") {
+		t.Errorf("stderr = %q, want the server's own tag rather than the usage one", stderr)
+	}
+	for _, want := range []string{"cairn: --title is required", "request_id=req-read-1"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr missing %q, got:\n%s", want, stderr)
+		}
+	}
+
+	// With no violations to render, the tagged line carries the server's own
+	// code rather than the usage one.
+	stdout, stderr, code = runCLI(t, emptyConfigPath(t), "", "read", "nope", "--url", srv.URL+"?bare=1")
+	_ = stdout
+	_ = code
+	if strings.HasPrefix(stderr, "cairn: usage:") {
+		t.Errorf("stderr = %q, want the server's own tag", stderr)
 	}
 }

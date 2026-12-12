@@ -79,7 +79,7 @@ func printError(errOut io.Writer, err error, jsonOut bool) {
 		if hasAPIErr {
 			msg = apiErr.Message
 		}
-		fmt.Fprintf(errOut, "cairn: %s: %s\n", tagFor(code), msg)
+		fmt.Fprintf(errOut, "cairn: %s: %s\n", tagFor(code, hasAPIErr, apiErr), msg)
 	}
 	if hasAPIErr && apiErr.RequestID != "" {
 		fmt.Fprintf(errOut, "cairn: request_id=%s\n", apiErr.RequestID)
@@ -87,8 +87,18 @@ func printError(errOut io.Writer, err error, jsonOut bool) {
 }
 
 // tagFor gives each exit code a short, stable stderr tag so scripts can
-// grep "cairn: unauthorized:" etc. without depending on prose.
-func tagFor(code cliexit.Code) string {
+// grep "cairn: unauthorized:" etc. without depending on prose. A decoded server
+// error is tagged by its own machine code, because the exit-code taxonomy
+// folds validation_failed into Usage and a server 4xx then reads as CLI misuse.
+func tagFor(code cliexit.Code, hasAPIErr bool, apiErr *cliclient.APIError) string {
+	if hasAPIErr {
+		switch apiErr.Code {
+		case cliclient.CodeValidation:
+			return "validation"
+		case cliclient.CodeInternal:
+			return "server"
+		}
+	}
 	switch code {
 	case cliexit.Usage:
 		return "usage"
