@@ -9,11 +9,13 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/stump-wtf/cairn/internal/errs"
+	"github.com/stump-wtf/cairn/internal/trajectory"
 )
 
 // errorEnvelope is the single non-2xx response shape (ADR-0012).
@@ -77,6 +79,33 @@ func messageFor(code errs.Code) string {
 	}
 }
 
+// conflictMessages names the reason for each conflict a caller can hit, keyed by
+// the sentinel that stands for it. A bare "conflict" tells a caller nothing they
+// can act on, so every conflict a domain error names gets its own sentence here,
+// and every unnamed one keeps the uniform message.
+var conflictMessages = []struct {
+	is      func(error) bool
+	message string
+}{
+	{func(err error) bool { return errors.Is(err, trajectory.ErrRunClosed) }, "run is closed; appends are refused"},
+}
+
+// messageForErr returns the message an error renders as: the code's uniform
+// message, narrowed by the domain sentinel when one names the reason. Only
+// conflict is narrowed, because it is the one code several distinct situations
+// share.
+func messageForErr(err error) string {
+	code := errs.CodeOf(err)
+	if code == errs.CodeConflict {
+		for _, c := range conflictMessages {
+			if c.is(err) {
+				return c.message
+			}
+		}
+	}
+	return messageFor(code)
+}
+
 // violationsFor returns the violations a validation_failed or
 // payload_too_large response carries, and its top-level message. A bare
 // validation error (a site not yet migrated) renders as the single generic
@@ -120,7 +149,7 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error, d
 
 	body := errorBody{
 		Code:      code,
-		Message:   messageFor(code),
+		Message:   messageForErr(err),
 		Details:   details,
 		RequestID: reqID,
 	}

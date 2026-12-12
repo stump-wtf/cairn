@@ -3,10 +3,12 @@ package trajectory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stump-wtf/cairn/internal/errs"
+	"github.com/stump-wtf/cairn/internal/redact"
 )
 
 // Governing: ADR-0025, SPEC-0019 VE-1, VE-4, VE-6
@@ -193,5 +195,82 @@ func TestPrepareSpansSeqIsArrivalOrder(t *testing.T) {
 	}
 	if appended[0].seq != 2 {
 		t.Errorf("appended child seq = %d, want 2 (continuing the parent's existing 2 children)", appended[0].seq)
+	}
+}
+
+// A scanner refusal on a run field carries SPEC-0019 violations naming that
+// field, instead of collapsing into the generic violation (SPEC-0019 VE-6).
+// Three refusals, three reasons: a secret the scanner masked-and-still-found,
+// one it could not mask at all, and a field too large to scan.
+//
+// Governing: ADR-0023, SPEC-0017 RD-11; ADR-0025, SPEC-0019 VE-1, VE-2, VE-6
+func TestScanErrNamesTheRefusedField(t *testing.T) {
+	sc := testScanner(t)
+	tok := plantedToken(31)
+
+	// A too-large field is refused with its own reason and the cap. A scanner
+	// built with a small cap is the only way to reach it on a short field.
+	small, err := redact.New(redact.Config{MaxScanBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := small.Text(context.Background(), "ignored", strings.Repeat("a", 2048), redact.ModeMask); err == nil {
+		t.Fatal("a 2 KiB field under a 1 KiB cap was not refused")
+	}
+
+	// A refusal built directly, the shape Scanner.Text returns in mask mode
+	// when masking left the value detectable.
+	unmaskable := scanErr("spans[2].output", &redact.Rejection{
+		Field: "spans[2].output", Reason: redact.ReasonSecretDetected,
+		Findings:   []redact.Finding{{Rule: "github-pat", Line: 3, Column: 8}},
+		Unmaskable: true,
+	})
+	vs := errs.ViolationsOf(unmaskable)
+	if len(vs) != 1 {
+		t.Fatalf("violations = %+v, want one", vs)
+	}
+	if vs[0].Field != "spans[2].output" || vs[0].Reason != errs.ReasonSecretDetected {
+		t.Fatalf("violation = %+v, want spans[2].output secret_detected", vs[0])
+	}
+	if vs[0].Extra["rule"] != "github-pat" || vs[0].Extra["line"] != 3 || vs[0].Extra["column"] != 8 {
+		t.Errorf("violation extras = %+v, want the finding's rule, line and column", vs[0].Extra)
+	}
+	if !strings.Contains(vs[0].Message, "could not be masked") {
+		t.Errorf("message = %q, want it to say the value could not be masked", vs[0].Message)
+	}
+	if strings.Contains(unmaskable.Error(), tok) {
+		t.Error("the error carries part of the token")
+	}
+	var rej *redact.Rejection
+	if !errors.As(unmaskable, &rej) || !errors.Is(unmaskable, redact.ErrSecretDetected) {
+		t.Errorf("the rejection is not in the chain: %v", unmaskable)
+	}
+
+	// An ordinary mask-mode rejection keeps the "--redact=mask" advice, from a
+	// real scan rather than a hand-built rejection.
+	_, _, realErr := sc.Text(context.Background(), "ignored", "key="+tok+"\n", redact.ModeReject)
+	plain := scanErr("title", realErr)
+	if pv := errs.ViolationsOf(plain); len(pv) != 1 || !strings.Contains(pv[0].Message, "--redact=mask") {
+		t.Errorf("plain rejection = %+v, want the masked-resend advice", errs.ViolationsOf(plain))
+	}
+	if pv := errs.ViolationsOf(plain); len(pv) == 1 && pv[0].Field != "title" {
+		t.Errorf("plain rejection field = %q, want the title", pv[0].Field)
+	}
+
+	// Too large to scan names the cap in bytes, from a real over-cap scan.
+	_, _, bigErr := small.Text(context.Background(), "ignored", strings.Repeat("a", 2048), redact.ModeMask)
+	big := scanErr("spans[0].args", bigErr)
+	if bv := errs.ViolationsOf(big); len(bv) != 1 || bv[0].Reason != errs.ReasonTooLargeToScan ||
+		bv[0].Field != "spans[0].args" || bv[0].Limit != int64(1024) || bv[0].Unit != errs.UnitBytes {
+		t.Fatalf("too-large violation = %+v", errs.ViolationsOf(big))
+	}
+	if errs.CodeOf(big) != errs.CodeValidation {
+		t.Errorf("code = %s, want validation_failed", errs.CodeOf(big))
+	}
+
+	// A failed scan stays internal and names no violation.
+	failed := scanErr("prompt", fmt.Errorf("boom: %w", redact.ErrScanFailed))
+	if errs.ViolationsOf(failed) != nil || errs.CodeOf(failed) != errs.CodeInternal {
+		t.Errorf("a failed scan became %v (%s), want internal", failed, errs.CodeOf(failed))
 	}
 }
