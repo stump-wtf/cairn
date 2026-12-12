@@ -590,3 +590,53 @@ func TestIntegrationTrajectoryCategoryBarIsComposition(t *testing.T) {
 		}
 	}
 }
+
+// TestIntegrationTrajectoryViewerRendersPerSpanUsage pins the server-rendered
+// half of SPEC-0004 "Per-Span Usage and Generation Timing": each stream row's
+// meta line carries its turn's tokens and time-to-first-token, the row exposes
+// both as data attributes for trajectory.js's sub-agent recompute (a measured
+// ttft of 0 included — TTFTMS is a *int, so the template must print the value,
+// not drop it or print an address), the RUN panel gains its "avg first token"
+// tile, and the tokens tile falls back to the per-turn sum when the run header
+// reported no total.
+func TestIntegrationTrajectoryViewerRendersPerSpanUsage(t *testing.T) {
+	srv := testServer(t, noRateLimit(), storeOpts())
+	ttft0, ttft340 := 0, 340
+
+	resp := do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		jsonReader(t, runRequest{Mode: "batch", Title: "usage-viewer", Prompt: "Measure the turns.",
+			Model: "test-model", StartedAt: fixedRunStart, Spans: []spanRequest{
+				{SpanID: "u1", Category: "reason", Name: "planned", StartOffsetMS: 0, DurationMS: 2900, TokenCount: 1200, TTFTMS: &ttft340},
+				{SpanID: "u2", Category: "exec", Tool: "bash", Name: "ran it", StartOffsetMS: 2900, DurationMS: 1000, TokenCount: 800, TTFTMS: &ttft0},
+				{SpanID: "u3", Category: "reason", Name: "unmetered", StartOffsetMS: 3900, DurationMS: 1000},
+			}}), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("seed usage run = %d, want 201", resp.StatusCode)
+	}
+	runID := decodeRun(t, resp).ID
+
+	status, html := getHTML(t, srv.URL+"/run/"+runID)
+	if status != http.StatusOK {
+		t.Fatalf("GET /run/%s = %d, want 200", runID, status)
+	}
+
+	for _, frag := range []string{
+		`data-turnrow="u1" data-dur-ms="2900" data-tokens="1200" data-ttft-ms="340"`,
+		// A measured zero survives as a measurement, not an absence.
+		`data-turnrow="u2" data-dur-ms="1000" data-tokens="800" data-ttft-ms="0"`,
+		`· 2.9s · 1.2k tok · ttft 340ms`,
+		`· 1.0s · 800 tok · ttft 0ms`,
+		// Mean over the two spans that reported one: (340 + 0) / 2.
+		`<span class="stat-val">170<span class="stat-unit">ms</span></span><span class="stat-label">avg first token</span>`,
+		// Header token_count is 0, so the tile shows the turns' sum, not "—".
+		`title="sum of per-turn usage; the run header reported no total"><span class="stat-val">2.0k</span><span class="stat-label">tokens</span>`,
+	} {
+		if !strings.Contains(html, frag) {
+			t.Errorf("viewer missing %q", frag)
+		}
+	}
+	// An unreported ttft stays absent rather than rendering as zero.
+	if !strings.Contains(html, `data-turnrow="u3" data-dur-ms="1000" data-tokens="0" data-trajrow`) {
+		t.Error("unmetered span u3 should carry data-tokens=\"0\" and no data-ttft-ms")
+	}
+}
