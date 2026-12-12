@@ -668,3 +668,49 @@ func TestA2UIBodylessHint(t *testing.T) {
 		}
 	}
 }
+
+// TestRunSpanOrderDocumented pins the span-ordering rule the schemas and the
+// run_capture prompt state (cairn#514): seq is arrival order per parent, so spans
+// are sent in the order they started. The old text claimed order did not matter,
+// which was false and left an agent posting a batch out of order with a timeline
+// whose sibling order did not match.
+func TestRunSpanOrderDocumented(t *testing.T) {
+	create := fieldTag(t, mcpRunCreateInput{}, "Spans")
+	appendIn := fieldTag(t, mcpRunAppendInput{}, "Spans")
+	span := fieldTag(t, mcpRunSpanInput{}, "StartOffsetMS")
+
+	for name, desc := range map[string]string{"run_create.spans": create, "run_append_spans.spans": appendIn} {
+		if strings.Contains(desc, "Order does not matter") {
+			t.Errorf("%s still says order does not matter: %q", name, desc)
+		}
+		if !strings.Contains(desc, "order they ") {
+			t.Errorf("%s does not say to send spans in start order: %q", name, desc)
+		}
+	}
+	if !strings.Contains(span, "arrival order") {
+		t.Errorf("start_offset_ms description does not mention arrival order: %q", span)
+	}
+
+	s := New(nil, nil, nil, Config{}, slog.Default())
+	res, err := s.mcpRunCapturePrompt(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := res.Messages[0].Content.(*mcp.TextContent).Text
+	if !strings.Contains(text, "in the order they started") {
+		t.Error("the run_capture prompt does not state the ordering rule")
+	}
+	if strings.Contains(text, "Order does not matter") {
+		t.Error("the run_capture prompt still says order does not matter")
+	}
+}
+
+// fieldTag reads a struct field's jsonschema description.
+func fieldTag(t *testing.T, v any, name string) string {
+	t.Helper()
+	f, ok := reflect.TypeOf(v).FieldByName(name)
+	if !ok {
+		t.Fatalf("%T has no field %s", v, name)
+	}
+	return f.Tag.Get("jsonschema")
+}
