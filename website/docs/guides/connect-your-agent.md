@@ -324,6 +324,12 @@ sub-agent, and an `output`. **Always send `output`**: the reasoning text, or the
 result. It's what a reader sees when they expand the span, and a span without it shows
 up as an empty row. Send it as plain text, without truncating or base64-encoding it.
 
+A span can also carry two usage figures read from your harness's transcript:
+`token_count`, the tokens that turn consumed, and `ttft_ms`, the milliseconds from the
+span's start to its first generated token. Leave either out when you don't have it. A
+`ttft_ms` of 0 is kept as a measurement. The trace shows both on each turn, and its
+stats add up the turns' tokens and average their time-to-first-token.
+
 Pick one category vocabulary and stick to it for the whole run: either operation kinds
 (`reason`, `exec`, `read`, `write`, `net`, `search`, …) or workflow phases (`research`,
 `implementation`, `review`, `testing`, …). Every MCP call passes through the agent's own
