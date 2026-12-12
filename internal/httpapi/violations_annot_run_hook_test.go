@@ -421,8 +421,9 @@ func TestIntegrationViolationHooks(t *testing.T) {
 	if v := env.Error.Violations; len(v) != 1 || v[0].Field != "request_cap" || v[0].Reason != errs.ReasonNotPositive || valueOf(v[0]) != "-3" {
 		t.Fatalf("request_cap: %+v", v)
 	}
+	// A type mismatch names the field it happened on, not the body (cairn#511).
 	env = postJSONError(t, srv.URL+"/v1/hooks", `{"request_cap":"many"}`, http.StatusBadRequest)
-	if v := env.Error.Violations; len(v) != 1 || v[0].Field != "body" || v[0].Reason != errs.ReasonInvalidFormat {
+	if v := env.Error.Violations; len(v) != 1 || v[0].Field != "request_cap" || v[0].Reason != errs.ReasonInvalidFormat {
 		t.Fatalf("bad JSON: %+v", v)
 	}
 

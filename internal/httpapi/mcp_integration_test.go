@@ -901,6 +901,10 @@ func TestIntegrationMCPRunAppendSpans(t *testing.T) {
 	if !res.IsError || !strings.HasPrefix(toolText(t, res), "conflict:") {
 		t.Fatalf("append to a closed run: IsError=%v text=%q, want a conflict failure", res.IsError, toolText(t, res))
 	}
+	// The conflict names its reason over MCP too (cairn#512).
+	if got := toolText(t, res); !strings.Contains(got, "run is closed; appends are refused") {
+		t.Errorf("append to a closed run: text = %q, want it to name the closed run as the reason", got)
+	}
 }
 
 // TestIntegrationMCPBundleCreate covers the bundle_create tool (issue #65):

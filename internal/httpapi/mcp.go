@@ -816,7 +816,7 @@ func (s *Server) mcpToolErr(ctx context.Context, tool string, err error) error {
 	} else {
 		s.log.InfoContext(ctx, "mcp: tool call rejected", attrs...)
 	}
-	te := &mcpToolError{code: code}
+	te := &mcpToolError{code: code, message: messageForErr(err)}
 	if code == errs.CodeValidation || code == errs.CodePayloadTooLarge {
 		te.violations, te.summary = violationsFor(code, err)
 	}
@@ -828,11 +828,12 @@ func (s *Server) mcpToolErr(ctx context.Context, tool string, err error) error {
 // alongside, never parsed out of a string.
 type mcpToolError struct {
 	code       errs.Code
+	message    string
 	violations []errs.Violation
 	summary    string
 }
 
-func (e *mcpToolError) Error() string { return fmt.Sprintf("%s: %s", e.code, messageFor(e.code)) }
+func (e *mcpToolError) Error() string { return fmt.Sprintf("%s: %s", e.code, e.message) }
 
 // mcpToolErrorContent is a failed tool call's structured content (VE-7): the
 // same code and violations the REST envelope carries.

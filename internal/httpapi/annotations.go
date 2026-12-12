@@ -1,11 +1,15 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -356,23 +360,227 @@ func (s *Server) handleListComments(w http.ResponseWriter, r *http.Request) {
 // Limits").
 func (s *Server) decodeAnnotationBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAnnotationRequestBytes)
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		return fmt.Errorf("decode annotation body: %w", jsonBodyViolation(err))
+	raw, readErr := io.ReadAll(r.Body)
+	if readErr != nil {
+		return fmt.Errorf("decode annotation body: %w", jsonBodyViolation(readErr, raw))
+	}
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(dst); err != nil {
+		return fmt.Errorf("decode annotation body: %w", jsonBodyViolation(err, raw))
 	}
 	return nil
 }
 
-// jsonBodyViolation maps a JSON body decode failure to its violation: body
-// too_large at the MaxBytesReader cap (413), or body invalid_format (400).
-// The decoder's own message is kept for the log line only.
+// jsonBodyViolation maps a JSON body decode failure to the violation that names
+// it: body too_large at the MaxBytesReader cap (413); a type mismatch on a
+// named field, carrying that field's path and the type it needed; or malformed
+// JSON, carrying the byte offset. The decoder's own message is kept for the log
+// line only, because it quotes the offending character and so can carry part of
+// whatever the caller sent.
 //
-// Governing: ADR-0025, SPEC-0019 VE-1, VE-6
-func jsonBodyViolation(err error) error {
+// raw is the request body as read, kept so the field path can recover the
+// array indices encoding/json's error path omits (see jsonFieldFromDoc).
+//
+// The field path is structure, not value, so it is always safe to echo: a
+// spans[0].output failure says so instead of being indistinguishable from a
+// malformed envelope.
+//
+// Governing: ADR-0025, SPEC-0019 VE-1, VE-3, VE-6
+func jsonBodyViolation(err error, raw []byte) error {
 	var maxErr *http.MaxBytesError
 	if errors.As(err, &maxErr) {
 		return errs.Violate("body", errs.LocBody, errs.ReasonTooLarge, errs.WithLimit(maxErr.Limit, errs.UnitBytes)).Because(err)
 	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		field := jsonFieldPath(typeErr.Field)
+		var doc any
+		if json.NewDecoder(bytes.NewReader(raw)).Decode(&doc) == nil {
+			field = jsonFieldFromDoc(doc, typeErr.Field, typeErr.Type)
+		}
+		return errs.Violate(field, errs.LocBody, errs.ReasonInvalidFormat,
+			errs.WithValue(typeErr.Value), errs.WithExpect(jsonTypeName(typeErr.Type))).Because(err)
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return errs.Violate("body", errs.LocBody, errs.ReasonInvalidFormat,
+			errs.WithExpect("a JSON object"), errs.WithExtra("offset", syntaxErr.Offset)).Because(err)
+	}
 	return errs.Violate("body", errs.LocBody, errs.ReasonInvalidFormat, errs.WithExpect("a JSON object")).Because(err)
+}
+
+// jsonFieldFromDoc recovers the array indices encoding/json's error path
+// omits. Go 1.26's UnmarshalTypeError.Field names a field inside an array
+// element without the index (spans.duration_ms); Go 1.27 includes it
+// (spans.0.duration_ms). Walking the decoded body alongside the dotted path
+// finds the element whose value actually failed the type check, so the
+// rendered path is the same on either toolchain.
+func jsonFieldFromDoc(doc any, field string, want reflect.Type) string {
+	if field == "" {
+		return "body"
+	}
+	segs := strings.Split(field, ".")
+	var b strings.Builder
+	cur := doc
+	for i := 0; i < len(segs); i++ {
+		seg := segs[i]
+		switch node := cur.(type) {
+		case map[string]any:
+			child, ok := node[seg]
+			if !ok {
+				return jsonFieldPath(field)
+			}
+			if b.Len() > 0 {
+				b.WriteString(".")
+			}
+			b.WriteString(seg)
+			cur = child
+		case []any:
+			if n, convErr := strconv.Atoi(seg); convErr == nil {
+				if n < 0 || n >= len(node) {
+					return jsonFieldPath(field)
+				}
+				b.WriteString("[" + strconv.Itoa(n) + "]")
+				cur = node[n]
+				continue
+			}
+			idx, ok := findFailingIndex(node, segs[i:], want)
+			if !ok {
+				return jsonFieldPath(field)
+			}
+			b.WriteString("[" + strconv.Itoa(idx) + "]")
+			cur = node[idx]
+			i-- // re-process the same segment against the element below
+		default:
+			return jsonFieldPath(field)
+		}
+	}
+	if b.Len() == 0 {
+		return "body"
+	}
+	return b.String()
+}
+
+// findFailingIndex finds the array element whose value fails the remaining
+// path's type check: the element encoding/json actually rejected. Each
+// element is walked along segs (starting at the current segment); the first
+// one whose final value does not match want wins.
+func findFailingIndex(node []any, segs []string, want reflect.Type) (int, bool) {
+	for idx, el := range node {
+		cur := el
+		resolved := true
+		for _, seg := range segs {
+			switch n := cur.(type) {
+			case map[string]any:
+				child, found := n[seg]
+				if !found {
+					resolved = false
+					break
+				}
+				cur = child
+			case []any:
+				m, convErr := strconv.Atoi(seg)
+				if convErr != nil || m < 0 || m >= len(n) {
+					resolved = false
+					break
+				}
+				cur = n[m]
+			default:
+				resolved = false
+				break
+			}
+		}
+		if resolved && matchesType(cur, want) {
+			continue
+		}
+		return idx, true
+	}
+	return 0, false
+}
+
+// matchesType reports whether a JSON value decoded into any satisfies want
+// the way encoding/json checks it: numbers arrive as float64, and a JSON null
+// leaves any Go type untouched.
+func matchesType(v any, want reflect.Type) bool {
+	if want == nil {
+		return true
+	}
+	switch want.Kind() {
+	case reflect.String:
+		_, ok := v.(string)
+		return ok
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		_, ok := v.(float64)
+		return ok
+	case reflect.Bool:
+		_, ok := v.(bool)
+		return ok
+	case reflect.Slice:
+		_, ok := v.([]any)
+		return ok
+	case reflect.Map:
+		_, ok := v.(map[string]any)
+		return ok
+	case reflect.Pointer, reflect.Interface:
+		return matchesType(v, want.Elem())
+	default:
+		return true
+	}
+}
+
+// jsonFieldPath renders encoding/json's dotted error path as the JSON path a
+// caller wrote: spans.0.output becomes spans[0].output, and an empty path (the
+// body's own top-level type was wrong) becomes "body".
+func jsonFieldPath(path string) string {
+	if path == "" {
+		return "body"
+	}
+	var b strings.Builder
+	for _, seg := range strings.Split(path, ".") {
+		if seg == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(seg); err == nil {
+			b.WriteString("[" + strconv.Itoa(n) + "]")
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString(".")
+		}
+		b.WriteString(seg)
+	}
+	if b.Len() == 0 {
+		return "body"
+	}
+	return b.String()
+}
+
+// jsonTypeName describes the Go type a field needed, in the words a JSON caller
+// uses for it, so the violation can say what to send instead.
+func jsonTypeName(t reflect.Type) string {
+	if t == nil {
+		return "a JSON value"
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "a string"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "a number"
+	case reflect.Float32, reflect.Float64:
+		return "a number"
+	case reflect.Bool:
+		return "a boolean"
+	case reflect.Slice:
+		return "an array"
+	case reflect.Map:
+		return "an object"
+	case reflect.Pointer, reflect.Interface:
+		return jsonTypeName(t.Elem())
+	default:
+		return "a JSON value"
+	}
 }
 
 // optionalActor resolves the caller's user id and derived kind when the read

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stump-wtf/cairn/internal/redact"
 	"github.com/stump-wtf/cairn/internal/store"
 )
 
@@ -380,8 +382,14 @@ func TestIntegrationRunClosedConflict(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("append to closed run = %d, want 409", resp.StatusCode)
 	}
-	if env := decodeError(t, resp); env.Error.Code != "conflict" {
+	env := decodeError(t, resp)
+	if env.Error.Code != "conflict" {
 		t.Fatalf("code = %q, want conflict", env.Error.Code)
+	}
+	// The message names the reason, so a caller can tell "closed" from any
+	// other conflict (cairn#512).
+	if env.Error.Message != "run is closed; appends are refused" {
+		t.Errorf("message = %q, want it to name the closed run as the reason", env.Error.Message)
 	}
 
 	// Non-owner cannot close an open run.
@@ -586,4 +594,67 @@ func TestIntegrationRunEmptyEnvelopeRejected(t *testing.T) {
 		t.Fatalf("forward-compatible body = %d, want 201", resp.StatusCode)
 	}
 	decodeRun(t, resp)
+}
+
+// TestIntegrationRunRedactionRejectionNamesTheField is cairn#510: a run field the
+// redaction scanner refuses comes back as validation_failed with a violation
+// whose field is that span's field, so a caller bisects one field instead of
+// the whole body. A scanner with a small scan cap is how a refusal is reached on
+// a short field: over the cap is too_large_to_scan, with the cap in bytes
+// (SPEC-0017 RD-7, RD-11; SPEC-0019 VE-1, VE-2).
+func TestIntegrationRunRedactionRejectionNamesTheField(t *testing.T) {
+	sc, err := redact.New(redact.Config{MaxScanBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := noRateLimit()
+	cfg.Redaction = sc
+	srv := testServer(t, cfg, store.Options{MaxUploadBytes: 1 << 20})
+
+	resp := do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		jsonReader(t, runRequest{Mode: "batch", Title: "big", Prompt: "p", StartedAt: fixedRunStart,
+			Spans: []spanRequest{
+				{SpanID: "s1", Category: "reason", StartOffsetMS: 0, DurationMS: 10},
+				{SpanID: "s2", Category: "exec", Tool: "bash", StartOffsetMS: 10, DurationMS: 10},
+				{SpanID: "s3", Category: "read", StartOffsetMS: 20, DurationMS: 10, Output: []byte(strings.Repeat("a", 2048))},
+			}}),
+		"application/json")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("create = %d, want 400", resp.StatusCode)
+	}
+	env := decodeError(t, resp)
+	if env.Error.Code != "validation_failed" {
+		t.Fatalf("code = %q, want validation_failed", env.Error.Code)
+	}
+	if len(env.Error.Violations) != 1 {
+		t.Fatalf("violations = %+v, want one", env.Error.Violations)
+	}
+	v := env.Error.Violations[0]
+	if v.Field != "spans[2].output" || v.Reason != "too_large_to_scan" {
+		t.Fatalf("violation = %+v, want spans[2].output too_large_to_scan", v)
+	}
+	if v.Limit == nil || fmt.Sprint(v.Limit) != "1024" || v.Unit != "bytes" {
+		t.Errorf("violation limit = %v %s, want 1024 bytes", v.Limit, v.Unit)
+	}
+	if !strings.Contains(env.Error.Message, "spans[2].output") {
+		t.Errorf("message = %q, want it to name the field", env.Error.Message)
+	}
+
+	// The same refusal on an append, where the field index is that append's own.
+	open := decodeRun(t, do(t, http.MethodPost, srv.URL+"/v1/runs", "joe",
+		jsonReader(t, runRequest{Mode: "open", Title: "live", StartedAt: fixedRunStart}), "application/json"))
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+open.ID+"/spans", "joe",
+		jsonReader(t, appendSpansRequest{Spans: []spanRequest{
+			{SpanID: "a1", Category: "reason", StartOffsetMS: 0, DurationMS: 10},
+			{SpanID: "a2", Category: "read", StartOffsetMS: 10, DurationMS: 10,
+				Args: json.RawMessage(`{"path":"` + strings.Repeat("p", 1200) + `"}`)},
+		}}),
+		"application/json")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("append = %d, want 400", resp.StatusCode)
+	}
+	env = decodeError(t, resp)
+	if len(env.Error.Violations) != 1 || env.Error.Violations[0].Field != "spans[1].args" {
+		t.Fatalf("violations = %+v, want spans[1].args", env.Error.Violations)
+	}
 }

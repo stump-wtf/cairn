@@ -194,6 +194,33 @@ func TestStatusFor(t *testing.T) {
 	}
 }
 
+// TestMessageForErr pins the conflict message narrowing (cairn#512): a closed run
+// says so, and every other conflict keeps the uniform "conflict". The sentinel
+// decides, never the error's string, so a wrapped ErrRunClosed still names the
+// reason.
+func TestMessageForErr(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"closed run append", fmt.Errorf("trajectory: append to run abc: %w", trajectory.ErrRunClosed), "run is closed; appends are refused"},
+		{"close of a closed run", fmt.Errorf("trajectory: close run abc: %w", trajectory.ErrRunClosed), "run is closed; appends are refused"},
+		{"bare conflict", errs.ErrConflict, "conflict"},
+		{"an unnamed conflict sentinel", errs.New(errs.CodeConflict, "something else happened"), "conflict"},
+		{"not found", errs.ErrNotFound, "not found or expired"},
+		{"validation", errs.ErrValidation, "the request was invalid"},
+		{"forbidden", trajectory.ErrNotOwner, "forbidden"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := messageForErr(tc.err); got != tc.want {
+				t.Errorf("messageForErr(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestConsentCSP pins consentCSP's origin-widening behavior, including the
 // #64 hardening: the origin is rebuilt from Scheme + Hostname() + a
 // validated port rather than the raw (unvalidated-charset) u.Host, and any
