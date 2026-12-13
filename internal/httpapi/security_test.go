@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,7 +11,10 @@ import (
 
 	"github.com/stump-wtf/cairn/internal/artifact"
 	"github.com/stump-wtf/cairn/internal/errs"
+	"github.com/stump-wtf/cairn/internal/oauth"
+	"github.com/stump-wtf/cairn/internal/pat"
 	"github.com/stump-wtf/cairn/internal/session"
+	"github.com/stump-wtf/cairn/internal/user"
 )
 
 // TestTokenAuthenticatorVerifies is the core security invariant: a raw bearer
@@ -236,4 +240,100 @@ func TestDeleteRouteRejectsAgentToken(t *testing.T) {
 	if env := decodeError(t, resp); env.Error.Code != errs.CodeForbidden {
 		t.Fatalf("code = %q, want forbidden", env.Error.Code)
 	}
+}
+
+// TestIntegrationRunAndHookWriteScope proves audit finding A7's fix (SPEC-0023
+// REQ "Closing the Audited Surfaces", scenario "Read-only token writes a run
+// (A7)"): the REST run and hook ingest routes gate on artifacts:write, so a
+// personal access token carrying only artifacts:read is refused with a
+// uniform 403 before the handler runs, while a write-scoped token passes the
+// same routes end to end. MCP already enforced this; the REST surface now
+// matches.
+func TestIntegrationRunAndHookWriteScope(t *testing.T) {
+	srv, subs := subsTestServer(t, noRateLimit(), storeOpts(), nil)
+	ctx := context.Background()
+
+	joe, err := user.NewStore(subs.pool).ResolveActor(ctx, "joe")
+	if err != nil {
+		t.Fatalf("resolve joe: %v", err)
+	}
+	patSvc := pat.NewService(subs.pool)
+	roSecret, _, err := patSvc.Create(ctx, joe.ID, "readonly",
+		[]string{oauth.ScopeArtifactsRead}, false)
+	if err != nil {
+		t.Fatalf("create read-only PAT: %v", err)
+	}
+	wSecret, _, err := patSvc.Create(ctx, joe.ID, "writer",
+		[]string{oauth.ScopeArtifactsRead, oauth.ScopeArtifactsWrite}, false)
+	if err != nil {
+		t.Fatalf("create write PAT: %v", err)
+	}
+
+	// Read-only PAT: every write route is a uniform 403 (authenticated but
+	// forbidden), never a 401 and never a silent pass-through.
+	resp := do(t, http.MethodPost, srv.URL+"/v1/runs", roSecret,
+		jsonReader(t, runRequest{Prompt: "x"}), "application/json")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("read-only create run = %d, want 403", resp.StatusCode)
+	}
+	if env := decodeError(t, resp); env.Error.Code != errs.CodeForbidden {
+		t.Fatalf("code = %q, want forbidden", env.Error.Code)
+	}
+
+	resp = do(t, http.MethodPost, srv.URL+"/v1/hooks", roSecret,
+		jsonReader(t, createHookRequest{Title: "readonly hook"}), "application/json")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("read-only create hook = %d, want 403", resp.StatusCode)
+	}
+	if env := decodeError(t, resp); env.Error.Code != errs.CodeForbidden {
+		t.Fatalf("code = %q, want forbidden", env.Error.Code)
+	}
+
+	// Write-scoped PAT: the same routes pass end to end.
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs", wSecret,
+		jsonReader(t, runRequest{Mode: "open", Prompt: "p", StartedAt: fixedRunStart}), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("write create run = %d, want 201", resp.StatusCode)
+	}
+	run := decodeRun(t, resp)
+
+	// The per-run routes are probed against an open run the same user owns, so
+	// the missing scope is the only thing that can refuse the read-only PAT.
+	// The write PAT then appends and closes below, proving neither refusal
+	// changed the run.
+	for _, tc := range []struct {
+		route string
+		body  io.Reader
+	}{
+		{"spans", jsonReader(t, appendSpansRequest{Spans: []spanRequest{{SpanID: "ro", Category: "reason", StartOffsetMS: 0, DurationMS: 10}}})},
+		{"close", nil},
+	} {
+		resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+run.ID+"/"+tc.route, roSecret, tc.body, "application/json")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("read-only %s = %d, want 403", tc.route, resp.StatusCode)
+		}
+		if env := decodeError(t, resp); env.Error.Code != errs.CodeForbidden {
+			t.Fatalf("read-only %s: code = %q, want forbidden", tc.route, env.Error.Code)
+		}
+	}
+
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+run.ID+"/spans", wSecret,
+		jsonReader(t, appendSpansRequest{Spans: []spanRequest{{SpanID: "s1", Category: "reason", StartOffsetMS: 0, DurationMS: 10}}}), "application/json")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("write append spans = %d, want 200", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+run.ID+"/close", wSecret, nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("write close run = %d, want 200", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = do(t, http.MethodPost, srv.URL+"/v1/hooks", wSecret,
+		jsonReader(t, createHookRequest{Title: "writer hook"}), "application/json")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("write create hook = %d, want 201", resp.StatusCode)
+	}
+	resp.Body.Close()
 }
