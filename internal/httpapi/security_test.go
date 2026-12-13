@@ -297,6 +297,26 @@ func TestIntegrationRunAndHookWriteScope(t *testing.T) {
 	}
 	run := decodeRun(t, resp)
 
+	// The per-run routes are probed against an open run the same user owns, so
+	// the missing scope is the only thing that can refuse the read-only PAT.
+	// The write PAT then appends and closes below, proving neither refusal
+	// changed the run.
+	for _, tc := range []struct {
+		route string
+		body  io.Reader
+	}{
+		{"spans", jsonReader(t, appendSpansRequest{Spans: []spanRequest{{SpanID: "ro", Category: "reason", StartOffsetMS: 0, DurationMS: 10}}})},
+		{"close", nil},
+	} {
+		resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+run.ID+"/"+tc.route, roSecret, tc.body, "application/json")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("read-only %s = %d, want 403", tc.route, resp.StatusCode)
+		}
+		if env := decodeError(t, resp); env.Error.Code != errs.CodeForbidden {
+			t.Fatalf("read-only %s: code = %q, want forbidden", tc.route, env.Error.Code)
+		}
+	}
+
 	resp = do(t, http.MethodPost, srv.URL+"/v1/runs/"+run.ID+"/spans", wSecret,
 		jsonReader(t, appendSpansRequest{Spans: []spanRequest{{SpanID: "s1", Category: "reason", StartOffsetMS: 0, DurationMS: 10}}}), "application/json")
 	if resp.StatusCode != http.StatusOK {
