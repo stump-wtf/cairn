@@ -41,9 +41,16 @@ type hookMux struct{ s *Server }
 var _ sharetype.RouteMounter = hookMux{}
 
 // MountRoutes registers the webhook /v1/hooks* endpoints on the /v1 router.
+// The create route gates on the artifacts:write scope like the other ingest
+// surfaces, so a read-only PAT is a uniform 403 before the handler runs
+// (audit finding A7; SPEC-0023 REQ "Closing the Audited Surfaces"); the read
+// routes follow the endpoint's ADR-0007 link capability.
+//
+// Governing: ADR-0029 (Teams and Tenancy), SPEC-0023 REQ "Closing the
+// Audited Surfaces" (A7).
 func (m hookMux) MountRoutes(r chi.Router) {
 	s := m.s
-	r.With(s.requireAuth, s.enforceCSRF).Post("/hooks", s.handleCreateHook)
+	r.With(s.requireAuth, s.requireScope(scopeArtifactsWrite), s.enforceCSRF).Post("/hooks", s.handleCreateHook)
 	r.Get("/hooks/{id}", s.handleGetHook)
 	r.Get("/hooks/{id}/requests", s.handleListHookRequests)
 	r.Get("/hooks/{id}/requests/{seq}", s.handleGetHookRequest)

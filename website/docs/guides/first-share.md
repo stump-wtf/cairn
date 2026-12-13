@@ -32,7 +32,7 @@ A personal access token lets a script, the CLI, or an agent act as you.
    | Scope | Allows |
    |---|---|
    | `artifacts:read` | Reading over MCP: `artifact_read`, trace and webhook streams, A2UI views |
-   | `artifacts:write` | Creating artifacts, bundles, and traces |
+   | `artifacts:write` | Creating artifacts, bundles, traces (`POST /v1/runs*`), and webhook endpoints (`POST /v1/hooks`) |
    | `annotations:write` | Commenting and reacting |
 
 4. If an agent will hold the token, tick **This token is for an agent, not a script you
