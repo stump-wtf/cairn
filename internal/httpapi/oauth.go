@@ -211,9 +211,14 @@ type registerResponse struct {
 // arbitrary MCP client (Claude Desktop, the CLI) self-registers a redirect URI
 // and receives a client id. Public by the MCP auth spec's design; the OAuth
 // rate limiter throttles it and every redirect URI is validated (exact-match
-// registration, https or loopback http only) before anything is stored
+// registration, https, loopback http, or reverse-domain private-use) before
+// anything is stored
 // (SPEC-0007 REQ "Metadata Discovery & Dynamic Client Registration",
 // REQ "Redirect & SSRF Validation").
+//
+// @joestump 12/15/2026 - Updated the accepted-shapes list after the private-use
+// scheme support landed: installed apps register URIs like
+// wtf.stump.jackfield:/oauth-callback (RFC 8252 §7.1).
 func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRegisterRequestBytes)
 	var req registerRequest
