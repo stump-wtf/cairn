@@ -155,12 +155,20 @@ func VerifyPKCE(verifier, challenge string) bool {
 // --- Redirect URI validation (OAuth 2.1 / RFC 8252) --------------------------
 
 // ValidateRedirectURI enforces the registration-time redirect rules: the URI
-// must be absolute with no fragment, and its scheme must be https — or http
-// only for a loopback host (native/CLI clients, RFC 8252 §7.3). Everything
-// else (custom schemes, plain-http remote hosts, relative paths) is rejected,
-// so a hostile registration cannot point the authorization response at an
-// attacker-controlled or server-side-reachable target (SPEC-0007 REQ
-// "Redirect & SSRF Validation").
+// must be absolute with no fragment, and its scheme must be https, http only
+// for a loopback host (native/CLI clients, RFC 8252 §7.3), or a reverse-domain
+// private-use scheme such as `wtf.stump.jackfield:/oauth-callback` (installed
+// mobile/desktop apps, RFC 8252 §7.1). Everything else (single-label custom
+// schemes like `myapp:` or `javascript:`, plain-http remote hosts, relative
+// paths) is rejected, so a hostile registration cannot point the
+// authorization response at an attacker-controlled or server-side-reachable
+// target (SPEC-0007 REQ "Redirect & SSRF Validation").
+//
+// Requiring the reverse-domain form (a dot in the scheme) is the RFC 8252
+// §7.1 rule and is what keeps the browser-meaningful single-label schemes
+// (javascript, data, file, blob, about, ...) out without a denylist. A
+// private-use URI needs no host — `scheme:/path` is the canonical form — but
+// if one is present it must still pass ValidHostSyntax.
 //
 // The host itself must be a syntactically clean hostname or IP literal
 // (ValidHostSyntax). url.Parse is permissive about what it accepts as a
@@ -173,8 +181,14 @@ func ValidateRedirectURI(raw string) error {
 	if err != nil {
 		return fmt.Errorf("redirect uri %q: %w", raw, ErrInvalidRedirect)
 	}
-	if !u.IsAbs() || u.Host == "" || u.Fragment != "" || u.User != nil {
-		return fmt.Errorf("redirect uri %q must be absolute, host-bearing, fragment- and userinfo-free: %w", raw, ErrInvalidRedirect)
+	if !u.IsAbs() || u.Fragment != "" || u.User != nil {
+		return fmt.Errorf("redirect uri %q must be absolute, fragment- and userinfo-free: %w", raw, ErrInvalidRedirect)
+	}
+	if IsPrivateUseScheme(u.Scheme) {
+		return validatePrivateUseRedirect(raw, u)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("redirect uri %q must carry a host: %w", raw, ErrInvalidRedirect)
 	}
 	if !ValidHostSyntax(u.Hostname()) {
 		return fmt.Errorf("redirect uri %q: host %q contains characters outside the hostname charset: %w", raw, u.Hostname(), ErrInvalidRedirect)
@@ -190,6 +204,47 @@ func ValidateRedirectURI(raw string) error {
 	default:
 		return fmt.Errorf("redirect uri %q: scheme %q is not allowed: %w", raw, u.Scheme, ErrInvalidRedirect)
 	}
+}
+
+// IsPrivateUseScheme reports whether scheme is a reverse-domain private-use
+// URI scheme (RFC 8252 §7.1): at least two dot-separated labels, each
+// starting with a letter and drawn from the RFC 3986 scheme charset minus
+// "." (ALPHA / DIGIT / "+" / "-"). Single-label schemes — including every
+// scheme a browser gives meaning to — never qualify.
+func IsPrivateUseScheme(scheme string) bool {
+	labels := strings.Split(scheme, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+			case i > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-'):
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// validatePrivateUseRedirect applies the extra shape rules for a
+// reverse-domain private-use redirect: hierarchical (`scheme:/path` or
+// `scheme://host/path`, never the opaque `scheme:foo`), and any host present
+// must be syntactically clean.
+func validatePrivateUseRedirect(raw string, u *url.URL) error {
+	if u.Opaque != "" || (u.Host == "" && !strings.HasPrefix(u.Path, "/")) {
+		return fmt.Errorf("redirect uri %q: a private-use redirect must be hierarchical, e.g. %s:/callback: %w", raw, u.Scheme, ErrInvalidRedirect)
+	}
+	if u.Host != "" && !ValidHostSyntax(u.Hostname()) {
+		return fmt.Errorf("redirect uri %q: host %q contains characters outside the hostname charset: %w", raw, u.Hostname(), ErrInvalidRedirect)
+	}
+	return nil
 }
 
 // isLoopbackHost reports whether host names the local loopback interface.

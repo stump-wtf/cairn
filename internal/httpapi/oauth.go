@@ -417,9 +417,23 @@ func (s *Server) sessionPrincipal(r *http.Request) (*Principal, bool) {
 // closes this at registration time (#64); this is defense in depth for that
 // same host, and any host that still fails the hostname-charset check falls
 // back to the strict webCSP.
+//
+// A reverse-domain private-use redirect (RFC 8252 §7.1, e.g.
+// `wtf.stump.jackfield:/oauth-callback`) usually has no host, so it widens
+// form-action by scheme-source instead (`wtf.stump.jackfield:`). The scheme
+// is re-checked with oauth.IsPrivateUseScheme, whose charset is a subset of
+// the CSP scheme-source grammar, so it cannot inject a delimiter. Without
+// this, Safari — the engine behind iOS/macOS in-app sign-in — refuses the
+// post-approval redirect to the app and the sign-in silently never returns.
 func consentCSP(redirectURI string) string {
 	u, err := url.Parse(redirectURI)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil || u.Scheme == "" {
+		return webCSP
+	}
+	if oauth.IsPrivateUseScheme(u.Scheme) {
+		return strings.Replace(webCSP, "form-action 'self'", "form-action 'self' "+u.Scheme+":", 1)
+	}
+	if u.Host == "" {
 		return webCSP
 	}
 	host := u.Hostname()
