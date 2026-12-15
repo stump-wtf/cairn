@@ -252,7 +252,7 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	client, err := s.oauth.RegisterClient(r.Context(), strings.TrimSpace(req.ClientName), req.RedirectURIs)
 	if err != nil {
 		if errors.Is(err, oauth.ErrInvalidRedirect) {
-			s.writeOAuthError(w, r, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris must be absolute https URIs, or http URIs on a loopback host")
+			s.writeOAuthError(w, r, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris must be absolute https URIs, http URIs on a loopback host, or reverse-domain private-use URIs (e.g. wtf.stump.jackfield:/cb)")
 			return
 		}
 		if errors.Is(err, oauth.ErrInvalidRequest) {
