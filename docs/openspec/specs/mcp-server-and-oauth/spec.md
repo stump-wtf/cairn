@@ -205,7 +205,8 @@ protected-resource metadata so MCP clients can discover endpoints without bespok
 configuration. It MUST support **Dynamic Client Registration (RFC 7591)** so an
 arbitrary MCP client (e.g. Claude Desktop) can self-register a redirect URI and
 receive client credentials. The registration endpoint MUST be rate-limited and MUST
-validate redirect URIs (exact match, loopback allowance for native/CLI clients).
+validate redirect URIs (exact match, loopback allowance for native/CLI clients,
+reverse-domain private-use schemes for installed apps per RFC 8252 §7.1).
 
 #### Scenario: Client discovers and registers
 
@@ -216,6 +217,11 @@ validate redirect URIs (exact match, loopback allowance for native/CLI clients).
 
 - **WHEN** a registration request supplies a malformed or non-allowed redirect URI
 - **THEN** the server MUST reject the registration
+
+#### Scenario: Installed app registers a private-use redirect
+
+- **WHEN** a registration request supplies a hierarchical redirect URI whose scheme is in reverse-domain form (at least two dot-separated labels, e.g. `wtf.stump.jackfield:/oauth-callback`)
+- **THEN** the server MUST accept it, and MUST still reject single-label custom schemes (e.g. `myapp:`, `javascript:`) and opaque private-use URIs (e.g. `com.example.app:callback`)
 
 ### Requirement: Exactly Three Consent Scopes
 
@@ -461,8 +467,12 @@ credentials).
 ### Requirement: Redirect & SSRF Validation
 
 The authorization endpoint MUST redirect only to a client's **pre-registered**
-redirect URI (exact match; loopback allowed for native/CLI clients); no
-request-supplied absolute redirect URI outside the registered set is honored. Any
+redirect URI (exact match; loopback allowed for native/CLI clients; reverse-domain
+private-use schemes allowed for installed apps); no request-supplied absolute
+redirect URI outside the registered set is honored. The consent page's
+`form-action` CSP MUST be widened to exactly the matched redirect's origin, or to
+its scheme-source (e.g. `wtf.stump.jackfield:`) for a private-use redirect, so the
+browser follows the approval redirect. Any
 delegation to an upstream identity provider MUST validate its callback and MUST NOT
 follow user-supplied URLs server-side (SSRF guard).
 
@@ -470,6 +480,11 @@ follow user-supplied URLs server-side (SSRF guard).
 
 - **WHEN** an authorization request supplies a redirect URI not matching the client's registration
 - **THEN** the server MUST reject the request and redirect nowhere
+
+#### Scenario: Approval redirects to an installed app
+
+- **WHEN** a signed-in user opens the consent page for a client registered with `wtf.stump.jackfield:/oauth-callback`
+- **THEN** the page's CSP `form-action` MUST include `wtf.stump.jackfield:` so Safari follows the Approve redirect back to the app
 
 ## Accessibility Requirements
 

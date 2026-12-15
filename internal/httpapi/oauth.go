@@ -211,9 +211,14 @@ type registerResponse struct {
 // arbitrary MCP client (Claude Desktop, the CLI) self-registers a redirect URI
 // and receives a client id. Public by the MCP auth spec's design; the OAuth
 // rate limiter throttles it and every redirect URI is validated (exact-match
-// registration, https or loopback http only) before anything is stored
+// registration, https, loopback http, or reverse-domain private-use) before
+// anything is stored
 // (SPEC-0007 REQ "Metadata Discovery & Dynamic Client Registration",
 // REQ "Redirect & SSRF Validation").
+//
+// @joestump 12/15/2026 - Updated the accepted-shapes list after the private-use
+// scheme support landed: installed apps register URIs like
+// wtf.stump.jackfield:/oauth-callback (RFC 8252 §7.1).
 func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRegisterRequestBytes)
 	var req registerRequest
@@ -252,7 +257,7 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	client, err := s.oauth.RegisterClient(r.Context(), strings.TrimSpace(req.ClientName), req.RedirectURIs)
 	if err != nil {
 		if errors.Is(err, oauth.ErrInvalidRedirect) {
-			s.writeOAuthError(w, r, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris must be absolute https URIs, or http URIs on a loopback host")
+			s.writeOAuthError(w, r, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris must be absolute https URIs, http URIs on a loopback host, or reverse-domain private-use URIs (e.g. wtf.stump.jackfield:/cb)")
 			return
 		}
 		if errors.Is(err, oauth.ErrInvalidRequest) {
@@ -417,9 +422,23 @@ func (s *Server) sessionPrincipal(r *http.Request) (*Principal, bool) {
 // closes this at registration time (#64); this is defense in depth for that
 // same host, and any host that still fails the hostname-charset check falls
 // back to the strict webCSP.
+//
+// A reverse-domain private-use redirect (RFC 8252 §7.1, e.g.
+// `wtf.stump.jackfield:/oauth-callback`) usually has no host, so it widens
+// form-action by scheme-source instead (`wtf.stump.jackfield:`). The scheme
+// is re-checked with oauth.IsPrivateUseScheme, whose charset is a subset of
+// the CSP scheme-source grammar, so it cannot inject a delimiter. Without
+// this, Safari — the engine behind iOS/macOS in-app sign-in — refuses the
+// post-approval redirect to the app and the sign-in silently never returns.
 func consentCSP(redirectURI string) string {
 	u, err := url.Parse(redirectURI)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil || u.Scheme == "" {
+		return webCSP
+	}
+	if oauth.IsPrivateUseScheme(u.Scheme) {
+		return strings.Replace(webCSP, "form-action 'self'", "form-action 'self' "+u.Scheme+":", 1)
+	}
+	if u.Host == "" {
 		return webCSP
 	}
 	host := u.Hostname()

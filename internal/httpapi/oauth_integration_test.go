@@ -297,6 +297,42 @@ func TestIntegrationOAuthConsentCSPAllowsRedirectOrigin(t *testing.T) {
 	}
 }
 
+// TestIntegrationOAuthPrivateUseRedirect drives an installed app's flow: a
+// reverse-domain private-use redirect (RFC 8252 §7.1) registers, and the
+// consent page widens form-action by scheme-source so Safari (the in-app
+// sign-in engine on iOS and macOS) follows the Approve redirect back to the
+// app. Before this, registration failed with invalid_redirect_uri, which kept
+// Jackfield from connecting at all.
+func TestIntegrationOAuthPrivateUseRedirect(t *testing.T) {
+	const appRedirect = "wtf.stump.jackfield:/oauth-callback"
+	srv, client := oauthServer(t, oauthConfig())
+	reg := registerClient(t, srv, "Jackfield", []string{appRedirect})
+	resp := doLogin(t, srv, client, "sam@stump.rocks", "devpass")
+	resp.Body.Close()
+
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {reg.ClientID},
+		"redirect_uri":          {appRedirect},
+		"scope":                 {"artifacts:read"},
+		"state":                 {"s1"},
+		"code_challenge":        {oauth.S256Challenge(pkceVerifier)},
+		"code_challenge_method": {"S256"},
+	}
+	cres, err := client.Get(srv.URL + "/oauth/authorize?" + q.Encode())
+	if err != nil {
+		t.Fatalf("GET consent: %v", err)
+	}
+	cres.Body.Close()
+	if cres.StatusCode != http.StatusOK {
+		t.Fatalf("consent status = %d, want 200", cres.StatusCode)
+	}
+	csp := cres.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "form-action 'self' wtf.stump.jackfield:;") {
+		t.Fatalf("consent CSP form-action missing the app scheme: %q", csp)
+	}
+}
+
 // TestIntegrationOAuthSemicolonHostRedirectRejected is the #64 regression: a
 // redirect_uri whose host carries a stray ";" (e.g. "https://a;b/c") is
 // syntactically absolute-https and would previously slip past

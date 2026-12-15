@@ -100,7 +100,8 @@ func TestValidChallengeShape(t *testing.T) {
 }
 
 // TestValidateRedirectURI pins the registration rules: https anywhere, http
-// only on loopback, nothing else (SPEC-0007 REQ "Redirect & SSRF Validation").
+// only on loopback, reverse-domain private-use schemes for installed apps
+// (RFC 8252 §7.1), nothing else (SPEC-0007 REQ "Redirect & SSRF Validation").
 func TestValidateRedirectURI(t *testing.T) {
 	valid := []string{
 		"https://client.example/cb",
@@ -109,6 +110,10 @@ func TestValidateRedirectURI(t *testing.T) {
 		"http://localhost:53682/cb",
 		"http://127.0.0.1:9000/callback",
 		"http://[::1]:8080/cb",
+		"wtf.stump.jackfield:/oauth-callback",              // RFC 8252 §7.1 canonical form
+		"com.example.app:/oauth2redirect/example-provider", // the RFC's own example
+		"com.example.app://callback/path",                  // host-bearing private-use form
+		"com.example-app+dev.v2:/cb",                       // full scheme charset per label
 	}
 	for _, u := range valid {
 		if err := ValidateRedirectURI(u); err != nil {
@@ -122,8 +127,17 @@ func TestValidateRedirectURI(t *testing.T) {
 		"http://169.254.169.254/latest",       // http to a link-local metadata IP
 		"https://client.example/cb#frag",      // fragment
 		"https://user:pass@client.example/cb", // userinfo
-		"myapp://callback",                    // custom scheme
+		"myapp://callback",                    // single-label custom scheme
+		"myapp:/callback",                     // ...in the hostless form too
 		"javascript:alert(1)",
+		"data:text/html,hi",
+		"com.example.app:callback",       // private-use but opaque, not hierarchical
+		"com.example.app:",               // private-use with no path at all
+		"com..example:/cb",               // empty scheme label
+		"com.1example:/cb",               // label must start with a letter
+		"com.example.app:/cb#frag",       // fragment
+		"com.example.app://user@host/cb", // userinfo
+		"com.example.app://a;b/cb",       // #64 host charset applies to private-use hosts too
 		"ftp://client.example/cb",
 		"https://a;b/c",          // #64: semicolon in host — url.Parse accepts this as Host `a;b`
 		"https://a b.example/cb", // space in host (also rejected by url.Parse itself)
@@ -176,7 +190,7 @@ func TestValidHostSyntax(t *testing.T) {
 // the RFC 8252 loopback-port allowance (SPEC-0007 scenario "Redirect to an
 // unregistered URI").
 func TestMatchRedirectURI(t *testing.T) {
-	registered := []string{"https://client.example/cb", "http://127.0.0.1:1/cb"}
+	registered := []string{"https://client.example/cb", "http://127.0.0.1:1/cb", "wtf.stump.jackfield:/oauth-callback"}
 	tests := []struct {
 		presented string
 		want      bool
@@ -189,6 +203,9 @@ func TestMatchRedirectURI(t *testing.T) {
 		{"http://127.0.0.1:49152/cb2", false}, // ...but not the path
 		{"http://localhost:49152/cb", false},  // ...or the host spelling
 		{"http://evil.example/cb", false},
+		{"wtf.stump.jackfield:/oauth-callback", true},   // private-use: exact match
+		{"wtf.stump.jackfield:/oauth-callback2", false}, // ...and only exact
+		{"wtf.stump.evil:/oauth-callback", false},
 		{"", false},
 	}
 	for _, tt := range tests {
