@@ -229,3 +229,36 @@ func TestIntegrationCodeBurnsOnFailedExchange(t *testing.T) {
 		t.Fatalf("burned code with good verifier = %v, want ErrInvalidGrant", err)
 	}
 }
+
+// TestIntegrationDynamicClientIsUnverified proves anonymous dynamic client
+// registration stores a client unverified, and that GetClient reads the flag
+// back from the database (SPEC-0023 REQ "Closing the Audited Surfaces", A14).
+func TestIntegrationDynamicClientIsUnverified(t *testing.T) {
+	pool := newTestPool(t)
+	svc := NewService(pool, "https://cairn.test", Options{})
+	ctx := context.Background()
+	c, err := svc.RegisterClient(ctx, "Claude Code", []string{"https://claude.example/cb"})
+	if err != nil {
+		t.Fatalf("register client: %v", err)
+	}
+	if c.Verified {
+		t.Fatal("dynamically registered client is marked verified")
+	}
+	got, err := svc.GetClient(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("get client: %v", err)
+	}
+	if got.Verified {
+		t.Fatal("GetClient returned a dynamically registered client as verified")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE oauth_clients SET verified = true WHERE client_id = $1`, c.ID); err != nil {
+		t.Fatalf("mark client verified: %v", err)
+	}
+	got, err = svc.GetClient(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("get client after verification: %v", err)
+	}
+	if !got.Verified {
+		t.Fatal("GetClient ignored the stored verified flag")
+	}
+}

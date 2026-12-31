@@ -214,3 +214,29 @@ func TestMatchRedirectURI(t *testing.T) {
 		}
 	}
 }
+
+// TestRedirectOrigin pins the origin shown on the consent screen (SPEC-0023
+// REQ "Closing the Audited Surfaces", A14): the scheme and authority only,
+// never the callback path or query, and a private-use redirect falls back to
+// its scheme.
+func TestRedirectOrigin(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{"https://client.example/cb", "https://client.example"},
+		{"https://client.example:8443/oauth/callback?x=1", "https://client.example:8443"},
+		{"http://127.0.0.1:1234/cb", "http://127.0.0.1:1234"},
+		{"http://localhost:53682/callback", "http://localhost:53682"},
+		{"http://[::1]:8080/cb", "http://[::1]:8080"},
+		{"wtf.stump.jackfield:/oauth-callback", "wtf.stump.jackfield:"},
+		{"wtf.stump.jackfield://app.example/cb", "wtf.stump.jackfield://app.example"},
+		{"", ""},
+		{"/relative/cb", ""},
+	}
+	for _, tt := range tests {
+		if got := RedirectOrigin(tt.raw); got != tt.want {
+			t.Errorf("RedirectOrigin(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
+	}
+}

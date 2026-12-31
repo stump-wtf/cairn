@@ -73,7 +73,11 @@ func (s *Service) Audience() string { return s.audience }
 // RegisterClient persists a dynamically-registered public client (RFC 7591).
 // Every redirect URI must pass the registration rules; a violation is
 // ErrInvalidRedirect and nothing is stored (SPEC-0007 scenario "Registration
-// with an invalid redirect URI").
+// with an invalid redirect URI"). Registration is anonymous, so the client is
+// stored unverified.
+//
+// Governing: ADR-0029 (teams and tenancy), SPEC-0023 REQ "Closing the Audited
+// Surfaces" (A14).
 func (s *Service) RegisterClient(ctx context.Context, name string, redirectURIs []string) (*Client, error) {
 	if len(redirectURIs) == 0 {
 		return nil, fmt.Errorf("at least one redirect_uri is required: %w", ErrInvalidRedirect)
@@ -93,11 +97,11 @@ func (s *Service) RegisterClient(ctx context.Context, name string, redirectURIs 
 	if err != nil {
 		return nil, fmt.Errorf("oauth: mint client id: %w", err)
 	}
-	c := &Client{ID: "cairn-" + cid, Name: name, RedirectURIs: redirectURIs, CreatedAt: s.now().UTC()}
+	c := &Client{ID: "cairn-" + cid, Name: name, RedirectURIs: redirectURIs, Verified: false, CreatedAt: s.now().UTC()}
 	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO oauth_clients (client_id, client_name, redirect_uris, created_at)
-		VALUES ($1, $2, $3, $4)`,
-		c.ID, c.Name, c.RedirectURIs, c.CreatedAt,
+		INSERT INTO oauth_clients (client_id, client_name, redirect_uris, verified, created_at)
+		VALUES ($1, $2, $3, $4, $5)`,
+		c.ID, c.Name, c.RedirectURIs, c.Verified, c.CreatedAt,
 	); err != nil {
 		return nil, fmt.Errorf("oauth: insert client: %w", err)
 	}
@@ -111,10 +115,10 @@ func (s *Service) GetClient(ctx context.Context, clientID string) (*Client, erro
 	}
 	c := &Client{ID: clientID}
 	err := s.pool.QueryRow(ctx, `
-		SELECT client_name, redirect_uris, created_at
+		SELECT client_name, redirect_uris, verified, created_at
 		FROM oauth_clients WHERE client_id = $1`,
 		clientID,
-	).Scan(&c.Name, &c.RedirectURIs, &c.CreatedAt)
+	).Scan(&c.Name, &c.RedirectURIs, &c.Verified, &c.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("unknown client %q: %w", clientID, ErrInvalidClient)
 	}

@@ -28,6 +28,18 @@
        the consent screen"). */}}
   <p class="landing-tag"><strong>{{.ClientName}}</strong> wants to connect to your Cairn workspace over MCP</p>
 
+  {{/* A14 (SPEC-0023 REQ "Closing the Audited Surfaces"): dynamic client
+       registration is anonymous, so the self-chosen name proves nothing. Show
+       the origin the authorization code and tokens will actually go to, and
+       mark a dynamically registered client unverified. */}}
+  <p class="consent-origin">
+    {{if .Unverified}}<span class="consent-badge">Unverified</span>{{end}}
+    Tokens will be sent to <code>{{.RedirectOrigin}}</code>
+  </p>
+  {{if .Unverified}}
+  <p class="consent-unverified-note">This client is unverified — anyone can register a name. Approve only if you recognise the address above.</p>
+  {{end}}
+
   <form class="login-form" method="post" action="/oauth/authorize">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <input type="hidden" name="response_type" value="code">

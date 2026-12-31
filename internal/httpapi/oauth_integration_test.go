@@ -9,6 +9,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -872,6 +873,52 @@ func TestIntegrationOAuthConsentRequiresLoginAndEscapesClientName(t *testing.T) 
 	}
 	if !strings.Contains(page, "revoke anytime in settings") {
 		t.Fatal("consent page missing the revoke-in-settings notice")
+	}
+}
+
+// TestIntegrationOAuthConsentShowsRedirectOriginAndUnverifiedClient proves an
+// anonymous look-alike registration cannot phish consent by name alone (audit
+// finding A14, SPEC-0023 REQ "Closing the Audited Surfaces", scenario
+// "Unverified OAuth client on the consent screen"): the consent screen shows
+// the origin the tokens will be sent to and marks the dynamically registered
+// client unverified.
+func TestIntegrationOAuthConsentShowsRedirectOriginAndUnverifiedClient(t *testing.T) {
+	srv, client := oauthServer(t, oauthConfig())
+	const redirectURI = "https://claude.example/oauth/callback"
+	reg := registerClient(t, srv, "Claude Code", []string{redirectURI})
+
+	lr := doLogin(t, srv, client, "sam@stump.rocks", "devpass")
+	lr.Body.Close()
+
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {reg.ClientID},
+		"redirect_uri":          {redirectURI},
+		"scope":                 {""},
+		"state":                 {"s"},
+		"code_challenge":        {oauth.S256Challenge(pkceVerifier)},
+		"code_challenge_method": {"S256"},
+	}
+	resp, err := client.Get(srv.URL + "/oauth/authorize?" + q.Encode())
+	if err != nil {
+		t.Fatalf("GET /oauth/authorize: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("consent GET status = %d, body: %s", resp.StatusCode, body)
+	}
+
+	// Drop the hidden form inputs: they carry the full redirect URI, so the
+	// visible page must show the origin and the unverified marker on its own.
+	visible := regexp.MustCompile(`<input[^>]*>`).ReplaceAllString(string(body), "")
+	for _, want := range []string{"Claude Code", "https://claude.example", "Unverified"} {
+		if !strings.Contains(visible, want) {
+			t.Errorf("consent page missing %q in visible content:\n%s", want, visible)
+		}
+	}
+	if strings.Contains(visible, redirectURI) {
+		t.Error("consent page shows the full redirect URI, want only its origin")
 	}
 }
 

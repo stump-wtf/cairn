@@ -286,6 +286,32 @@ func ValidHostSyntax(host string) bool {
 	return true
 }
 
+// RedirectOrigin returns the origin a redirect URI sends the authorization
+// response to, for display on the consent screen: scheme://host[:port] for an
+// https or loopback http URI, and scheme: (or scheme://host[:port] when one is
+// present) for a reverse-domain private-use URI (RFC 8252 §7.1). The path and
+// query are deliberately dropped so a client cannot dress its origin up with
+// them. An unparseable URI or one with no scheme yields "".
+//
+// Governing: ADR-0029 (teams and tenancy), SPEC-0023 REQ "Closing the Audited
+// Surfaces" (A14).
+func RedirectOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return ""
+	}
+	if IsPrivateUseScheme(u.Scheme) {
+		if u.Host == "" {
+			return u.Scheme + ":"
+		}
+		return u.Scheme + "://" + u.Host
+	}
+	if u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 // MatchRedirectURI reports whether presented matches one of the client's
 // registered redirect URIs. Matching is exact string equality, with the single
 // OAuth 2.1 / RFC 8252 §7.3 allowance: for a loopback http URI the PORT may
@@ -346,7 +372,15 @@ type Client struct {
 	ID           string
 	Name         string
 	RedirectURIs []string
-	CreatedAt    time.Time
+	// Verified is false for every dynamically registered client: RFC 7591
+	// registration is anonymous and unauthenticated, so Cairn has no evidence
+	// that the self-chosen Name belongs to the software it claims to be. The
+	// consent screen reads this to mark the client unverified.
+	//
+	// Governing: ADR-0029 (teams and tenancy), SPEC-0023 REQ "Closing the
+	// Audited Surfaces" (A14).
+	Verified  bool
+	CreatedAt time.Time
 }
 
 // TokenSet is one issue/rotation result: the raw secrets (shown exactly once)

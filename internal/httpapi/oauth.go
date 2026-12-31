@@ -295,17 +295,24 @@ type consentScopeView struct {
 // (ClientName) are rendered through html/template's contextual escaping, so a
 // hostile registration cannot inject active content into Cairn's origin
 // (SPEC-0007 REQ "Security Headers", scenario "Untrusted client name on the
-// consent screen").
+// consent screen"). RedirectOrigin and Unverified close audit finding A14:
+// the human sees where tokens actually go and that the self-chosen name is
+// unverified.
+//
+// Governing: ADR-0029 (teams and tenancy), SPEC-0023 REQ "Closing the Audited
+// Surfaces" (A14).
 type consentView struct {
-	ClientName    string
-	ClientID      string
-	RedirectURI   string
-	Scope         string // requested scope, echoed through the form
-	Scopes        []consentScopeView
-	State         string
-	CodeChallenge string
-	CSRFToken     string
-	Error         string // non-empty renders the aria-live error state instead
+	ClientName     string
+	ClientID       string
+	RedirectURI    string
+	RedirectOrigin string // origin of the validated redirect URI, for display
+	Unverified     bool   // dynamically registered client (A14)
+	Scope          string // requested scope, echoed through the form
+	Scopes         []consentScopeView
+	State          string
+	CodeChallenge  string
+	CSRFToken      string
+	Error          string // non-empty renders the aria-live error state instead
 }
 
 // authorizeRequest carries the validated query/form parameters of an
@@ -507,14 +514,16 @@ func (s *Server) handleAuthorizeForm(w http.ResponseWriter, r *http.Request) {
 	// include the already-exact-matched redirect origin for this consent render.
 	w.Header().Set("Content-Security-Policy", consentCSP(req.redirectURI))
 	s.renderWeb(w, r, "consent", consentView{
-		ClientName:    firstNonEmpty(req.client.Name, req.client.ID),
-		ClientID:      req.client.ID,
-		RedirectURI:   req.redirectURI,
-		Scope:         oauth.JoinScope(req.scopes),
-		Scopes:        lines,
-		State:         req.state,
-		CodeChallenge: req.challenge,
-		CSRFToken:     csrf,
+		ClientName:     firstNonEmpty(req.client.Name, req.client.ID),
+		ClientID:       req.client.ID,
+		RedirectURI:    req.redirectURI,
+		RedirectOrigin: oauth.RedirectOrigin(req.redirectURI),
+		Unverified:     !req.client.Verified,
+		Scope:          oauth.JoinScope(req.scopes),
+		Scopes:         lines,
+		State:          req.state,
+		CodeChallenge:  req.challenge,
+		CSRFToken:      csrf,
 	})
 }
 
