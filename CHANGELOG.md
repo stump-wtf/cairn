@@ -178,6 +178,11 @@ reaches 1.0.
   Matching by verified email is no longer one-shot: an identity whose user has
   no verified email yet is matched again on every sign-in that carries one, so
   a first sign-in that arrived unverified no longer strands the owner's Bin.
+- **The consent screen shows where tokens go** (SPEC-0023, #340, audit A14).
+  An OAuth client registers itself anonymously under any name, so the name
+  alone could be borrowed to phish an approval. The consent screen now shows
+  the origin the authorization code and tokens are sent to, and marks every
+  client **Unverified**: nothing vouches for a registered name yet.
 
 ### Added
 

@@ -43,8 +43,9 @@ claude mcp add --transport http --scope user cairn https://cairn.stump.wtf/mcp
 
 Then, inside Claude Code, run `/mcp`, choose **cairn**, and authenticate. A browser opens.
 Sign in to Cairn, and the consent screen lists the three permissions the client is asking
-for. Untick any you don't want to grant, then choose **Approve**. Claude Code stores the
-tokens and refreshes them for you.
+for, the address the tokens will go to, and an **Unverified** badge — every client carries
+one, see [The consent screen](#the-consent-screen). Untick any you don't want to grant,
+then choose **Approve**. Claude Code stores the tokens and refreshes them for you.
 
 ### With a token
 
@@ -203,6 +204,16 @@ rest from there:
 | Resource indicator | `https://cairn.stump.wtf/mcp` |
 | Redirect URIs | `https`, or `http` on a loopback host such as `localhost` |
 | Scopes | `artifacts:read`, `artifacts:write`, `annotations:write` |
+
+### The consent screen
+
+Registration is open: a client registers itself under whatever name it likes, so the
+name on the consent screen proves nothing. The screen therefore shows the origin the
+authorization code and tokens will be sent to — `http://localhost:<port>` for a client
+listening on a loopback port, `https://…` for a web client — and marks every client
+**Unverified**, because nothing has vouched for its name. Check that the address is the
+one your client listens on before you choose **Approve**: a client that borrowed a name
+you trust still gets tokens only if you approve the address it registered.
 
 ## Scopes and tools
 
