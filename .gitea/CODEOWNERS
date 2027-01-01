@@ -6,6 +6,7 @@
 #
 # @review-agent 12/31/2026 - Added the dated-log line in review of cairn#530,
 #   so the file records when review requests began here.
+#
+# @joestump 2027-01-01 - removed from the review path.
 
 .* @review-agent
-\.gitea/.* @joestump
